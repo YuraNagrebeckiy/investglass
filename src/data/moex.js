@@ -1,5 +1,5 @@
 import { getJson, net } from './net.js';
-import { sheetFx, sheetStocks } from './cloudfx.js';
+import { sheetFx, sheetSet } from './cloudfx.js';
 
 const ISS = 'https://iss.moex.com/iss';
 const IV = { '10m': 10, '1h': 60, '1d': 24, '1w': 7, '1M': 31 };
@@ -16,7 +16,8 @@ const snapshot = async (name) => {
   return snaps[name];
 };
 const unpack = (a) => a.map((r) => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] }));
-export const usedSnapshot = { on: false, sheet: false };
+export const usedSnapshot = { on: false, sheet: false, updated: '' };
+const copyUntil = { stocks: 0, funds: 0 };
 export { net };
 
 // Недельные свечи из дневных (неделя с понедельника по московскому времени).
@@ -37,21 +38,21 @@ export async function stocks(levels = [1, 2], opt = {}) {
     const out = table(js, 'securities').filter((s) => s.LISTLEVEL != null && levels.includes(s.LISTLEVEL))
       .map((s) => { const m = md[s.SECID] || {}; return { id: s.SECID, name: s.SHORTNAME || s.SECID, board: 'TQBR', level: s.LISTLEVEL, price: m.LAST || s.PREVPRICE, vol: m.VALTODAY || 0, chg24: m.LASTCHANGEPRC ?? 0 }; })
       .sort((a, b) => b.vol - a.vol);
-    if (out.length) return out;
+    if (out.length) { copyUntil.stocks = 0; return out; }
   } catch { /* fallbacks below */ }
   if (opt.live) throw new Error('Мосбиржа недоступна с этого устройства');
   const sn = await snapshot('stocks');
   if (sn && sn.list && sn.list.length) { usedSnapshot.on = true; return sn.list.filter((s) => s.level == null || levels.includes(s.level)); }
   let shErr = null;
   try {
-    const sh = await sheetStocks();
-    usedSnapshot.on = true; usedSnapshot.sheet = true; usedSnapshot.updated = sh.updated;
+    const sh = await sheetSet('stocks');
+    usedSnapshot.on = true; usedSnapshot.sheet = true; usedSnapshot.updated = sh.updated; copyUntil.stocks = Date.now() + 10 * 60e3;
     return sh.list.filter((s) => s.level == null || levels.includes(s.level));
   } catch (e) { shErr = e; }
-  throw new Error('Мосбиржа недоступна с вашего подключения, а сохранённой копии нет. Копия в Google Таблице: ' + (shErr ? shErr.message : 'пуста') + '. Попробуйте другой интернет (Wi-Fi или мобильный) или VPN.');
+  throw new Error('Мосбиржа недоступна с вашего подключения, а сохранённой копии нет. Копия в Google Таблице: ' + (shErr ? shErr.message : 'пуста') + '. Возможная причина: нет сертификата Минцифры на этом устройстве (gosuslugi.ru/crt) или VPN.');
 }
 
-export async function funds() {
+export async function funds(opt = {}) {
   const out = [], seen = new Set();
   for (const board of ['TQTF', 'TQIF']) {
     try {
@@ -72,7 +73,16 @@ export async function funds() {
       }
     } catch { /* board unavailable */ }
   }
-  return out.filter((x) => x.price > 0).sort((a, b) => b.vol - a.vol);
+  const res = out.filter((x) => x.price > 0).sort((a, b) => b.vol - a.vol);
+  if (res.length) { copyUntil.funds = 0; return res; }
+  if (opt.live) throw new Error('Фонды недоступны с этого устройства');
+  try {
+    const sh = await sheetSet('funds');
+    usedSnapshot.on = true; usedSnapshot.sheet = true; usedSnapshot.updated = sh.updated; copyUntil.funds = Date.now() + 10 * 60e3;
+    return sh.list;
+  } catch (e) {
+    throw new Error('Фонды Мосбиржи недоступны, копии нет. Копия в Google Таблице: ' + e.message + '. Возможная причина: нет сертификата Минцифры (gosuslugi.ru/crt) или VPN.');
+  }
 }
 
 async function rows(base, id, tf, o) {
@@ -81,23 +91,30 @@ async function rows(base, id, tf, o) {
   return table(js, 'candles').map((r) => ({ t: ts(r.begin), o: r.open, h: r.high, l: r.low, c: r.close, v: r.volume }));
 }
 
+async function fromSheet(set, id, tf) {
+  const sh = await sheetSet(set);
+  let a = sh.candles[id + '|' + tf];
+  if (!a && tf === '1w') { const d = sh.candles[id + '|1d']; if (d) a = weekly(d); }
+  if (a && a.length) { usedSnapshot.on = true; usedSnapshot.sheet = true; usedSnapshot.updated = sh.updated; return unpack(a); }
+  return null;
+}
+
 export async function candles(id, tf, kind = 'shares/boards/TQBR', opt = {}) {
   const base = kind === 'index' ? 'index/boards/SNDX' : kind;
+  const set = /TQTF|TQIF/.test(kind) ? 'funds' : 'stocks';
+  if (!opt.live && Date.now() < copyUntil[set]) {
+    try { const c = await fromSheet(set, id, tf); if (c) return c; } catch { /* пробуем сеть */ }
+  }
   try {
     return await rows('stock/markets/' + base, id, tf);
   } catch (e) {
     if (opt.live) throw e;
-    if (tf === '1d') {
+    if (tf === '1d' && set === 'stocks') {
       const sn = await snapshot('stocks');
       const a = sn && sn.candles && sn.candles[id];
       if (a && a.length) { usedSnapshot.on = true; return unpack(a); }
     }
-    try {
-      const sh = await sheetStocks();
-      let a = sh.candles[id + '|' + tf];
-      if (!a && tf === '1w') { const d = sh.candles[id + '|1d']; if (d) a = weekly(d); }
-      if (a && a.length) { usedSnapshot.on = true; usedSnapshot.sheet = true; usedSnapshot.updated = sh.updated; return unpack(a); }
-    } catch { /* no sheet copy */ }
+    try { const c = await fromSheet(set, id, tf); if (c) return c; } catch { /* нет копии */ }
     throw e;
   }
 }
