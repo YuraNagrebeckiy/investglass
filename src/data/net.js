@@ -1,94 +1,103 @@
-import { relayJson, logged } from './copy.js';
+import '../netguide.js';
 
-const PROX = [
+// Запрос JSON с несколькими путями: прямые адреса наперегонки, затем шлюз через Google Таблицу, затем публичные прокси.
+const PROXIES = [
+  (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
   (u) => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u),
-  (u) => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
 ];
-const RELAY_OK = new Set(['www.okx.com', 'openapi.okx.com', 'data-api.binance.vision', 'api.binance.com', 'api.bybit.com', 'iss.moex.com', 'www.cbr-xml-daily.ru']);
-export const net = { via: 'напрямую', proxyFirst: false, pi: 0, dead: {} };
-const MK = 'net_route_v1';
-let memo = {};
-try { memo = JSON.parse(localStorage.getItem(MK)) || {}; } catch { memo = {}; }
-const save = () => { try { localStorage.setItem(MK, JSON.stringify(memo)); } catch { /* quota */ } };
-const kindOf = (e) => e.kind || (e.name === 'AbortError' ? 'timeout' : 'net');
-const short = (e) => ({ timeout: 'нет ответа', net: 'соединение не удалось', http: e.message, html: 'пришла страница вместо данных' }[kindOf(e)] || e.message);
+export const net = { via: 'напрямую', proxyFirst: false, pi: 0, dead: {}, hint: '' };
+const ALT = { 'www.okx.com': ['openapi.okx.com', 'www.okx.com'] };
+const bad = {};
 
-export const routeInfo = () => memo;
-export function resetNet() { memo = {}; net.dead = {}; save(); }
+const prof = () => localStorage.getItem('ig_user') || '';
+const tok = () => sessionStorage.getItem('cloud_tok') || localStorage.getItem('cloud_tok');
+let cfgP = null;
+const cfg = () => (cfgP ||= fetch('config/sheets.json', { cache: 'no-store' }).then((r) => r.json()).then((c) => (c && c.url ? c : null)).catch(() => null));
+const emit = (d) => { try { window.dispatchEvent(new CustomEvent('ig:net', { detail: d })); } catch { /* no window */ } };
 
-async function fetchJson(url, ctl, ms) {
-  const t = setTimeout(() => ctl.abort(), ms);
+async function once(url, ms, signal) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
+  if (signal) signal.addEventListener('abort', () => c.abort());
   try {
-    const r = await fetch(url, { signal: ctl.signal });
-    if (!r.ok) throw Object.assign(new Error('ответ ' + r.status), { kind: 'http' });
-    const txt = await r.text();
-    try { return JSON.parse(txt); } catch { throw Object.assign(new Error('вместо данных пришла страница'), { kind: 'html' }); }
+    const r = await fetch(url, { signal: c.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return JSON.parse(await r.text());
   } finally { clearTimeout(t); }
 }
 
-function explain(host, errs) {
-  const kinds = errs.map((x) => kindOf(x.e));
-  let text;
-  if (/moex\.com$/.test(host)) text = 'Мосбиржа не открылась с этого подключения. Если Safari при открытии iss.moex.com просит подтвердить сертификат, установите сертификаты Минцифры (Настройки → «Проверка путей» → «Сертификаты»). Другие варианты: VPN или копия из таблицы.';
-  else if (kinds.every((k) => k === 'timeout')) text = host + ' не отвечает: канал перегружен или адрес закрыт.';
-  else if (kinds.includes('html')) text = host + ' вернул страницу вместо данных (проверка браузера, блокировка или сертификат).';
-  else text = host + ' недоступен с вашего подключения: адрес закрыт провайдером или нет сети.';
-  const e = new Error(text);
-  e.kind = kinds.includes('html') ? 'html' : kinds.every((k) => k === 'timeout') ? 'timeout' : 'net';
-  e.details = errs.map((x) => `${x.n}: ${short(x.e)}`);
-  return e;
+function race(urls, ms, validate, stagger = 300) {
+  const ctl = new AbortController(), t0 = Date.now(), timers = [];
+  return new Promise((resolve, reject) => {
+    let left = urls.length;
+    urls.forEach((u, i) => timers.push(setTimeout(() => {
+      once(u, ms, ctl.signal)
+        .then((j) => { if (validate && !validate(j)) throw new Error('неожиданный ответ'); timers.forEach(clearTimeout); ctl.abort(); resolve({ j, u }); })
+        .catch((e) => { if (--left === 0) reject(Object.assign(new Error(e.name === 'AbortError' ? 'нет ответа' : e.message), { fast: Date.now() - t0 < 2500 })); });
+    }, i * stagger)));
+  });
 }
 
-// Параллельная «гонка» маршрутов: напрямую, запасной адрес, ваша таблица (шлюз), публичные прокси. Побеждает первый корректный ответ.
-export function getJson(url, o = {}) {
-  const { timeout = 7000, validate, proxyMs = 9000, alts = [], routes = 'all' } = o;
-  const host = new URL(url).host, now = Date.now(), m = memo[host] || {};
-  if (m.until && now < m.until && !o.force) {
-    const e = new Error(host + ' временно отключён после серии сбоев, повтор через ' + Math.ceil((m.until - now) / 1000) + ' с');
-    e.kind = 'circuit';
-    return Promise.reject(e);
-  }
-  const cands = [{ n: 'напрямую', d: 0, run: (c) => fetchJson(url, c, timeout) }];
-  alts.forEach((a, i) => cands.push({ n: 'запасной адрес', d: 250 + i * 250, run: (c) => fetchJson(a, c, timeout) }));
-  if (routes === 'all') {
-    if (RELAY_OK.has(host) && logged()) cands.push({ n: 'через вашу таблицу', d: 1500, run: (c) => relayJson(url, c.signal) });
-    PROX.forEach((p, i) => cands.push({ n: 'через прокси ' + (i + 1), d: 3500 + i * 500, i, run: (c) => fetchJson(p(url), c, proxyMs) }));
-  }
-  if (m.best && now - m.ok < 30 * 60e3) {
-    const b = cands.find((c) => c.n === m.best);
-    if (b) cands.forEach((c) => { c.d = c === b ? 0 : Math.max(c.d, 1200); });
-  }
-  cands.sort((a, b) => a.d - b.d);
+const queue = [];
+let qt = 0;
+function relay(url) {
   return new Promise((resolve, reject) => {
-    let done = false, left = cands.length;
-    const errs = [], ctls = [], timers = [], t0 = Date.now();
-    const end = (ok, v, c) => {
-      if (done) return;
-      done = true; timers.forEach(clearTimeout); ctls.forEach((x) => x.abort());
-      if (ok) {
-        net.via = c.n; net.proxyFirst = c.i !== undefined; if (c.i !== undefined) net.pi = c.i;
-        delete net.dead[host]; memo[host] = { best: c.n, ok: Date.now(), fails: 0 }; save();
-        resolve(v);
-      } else {
-        const f = ((memo[host] || {}).fails || 0) + 1;
-        const until = f >= 2 ? Date.now() + Math.min(600e3, 30e3 * 2 ** (f - 2)) : 0;
-        memo[host] = { ...(memo[host] || {}), fails: f, until }; if (until) net.dead[host] = until; save();
-        reject(explain(host, errs));
-      }
-    };
-    const go = (i) => {
-      const c = cands[i];
-      if (done || c.s) return;
-      c.s = 1;
-      const ctl = new AbortController(); ctls.push(ctl);
-      Promise.resolve().then(() => c.run(ctl))
-        .then((j) => { if (validate && !validate(j)) throw Object.assign(new Error('неожиданный ответ'), { kind: 'html' }); return j; })
-        .then((j) => end(true, j, c), (e) => {
-          if (done) return;
-          errs.push({ n: c.n, e, ms: Date.now() - t0 });
-          if (--left === 0) end(false); else { const nx = cands.findIndex((x) => !x.s); if (nx >= 0) go(nx); }
-        });
-    };
-    cands.forEach((c, i) => timers.push(setTimeout(() => go(i), c.d)));
+    queue.push({ url, resolve, reject });
+    if (queue.length >= 12) flush(); else if (!qt) qt = setTimeout(flush, 60);
   });
+}
+async function flush() {
+  clearTimeout(qt); qt = 0;
+  const batch = queue.splice(0, 12);
+  if (!batch.length) return;
+  if (queue.length) qt = setTimeout(flush, 0);
+  try {
+    const c = await cfg();
+    if (!c || !tok() || !prof()) throw new Error('шлюз недоступен: войдите в аккаунт с облаком');
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 40000);
+    let j;
+    try {
+      const r = await fetch(c.url, { method: 'POST', body: JSON.stringify({ a: 'px', n: prof(), t: tok(), urls: batch.map((b) => b.url) }), redirect: 'follow', signal: ctl.signal });
+      j = await r.json();
+    } finally { clearTimeout(t); }
+    if (!j.ok) throw new Error(j.err === 'auth' ? 'шлюз: неверный вход' : j.err === 'limit' ? 'шлюз: лимит запросов, подождите несколько минут' : j.err === 'bad' ? 'шлюз: обновите скрипт таблицы до новой версии' : 'шлюз: ' + (j.err || 'ошибка'));
+    batch.forEach((b, i) => {
+      const x = j.res && j.res[i];
+      if (x && x.s === 200 && x.b) { try { b.resolve(JSON.parse(x.b)); } catch { b.reject(new Error('шлюз вернул не JSON')); } } else b.reject(new Error('шлюз: источник ответил ' + (x ? x.s : 'пусто')));
+    });
+  } catch (e) { const m = e.name === 'AbortError' ? new Error('шлюз не ответил за 40 с') : e.name === 'TypeError' ? new Error('шлюз: таблица недоступна с этого подключения') : e; batch.forEach((b) => b.reject(m)); }
+}
+
+export async function getJson(url, { timeout = 7000, validate, proxyMs = 5000 } = {}) {
+  const host = new URL(url).host, errs = [];
+  let directFailed = false;
+  if (!(bad[host] && Date.now() < bad[host].until)) {
+    const urls = (ALT[host] || [host]).map((h) => url.replace(host, h));
+    try {
+      const r = await race(urls, timeout, validate);
+      delete bad[host]; net.via = r.u.includes('openapi.') ? 'напрямую (openapi)' : 'напрямую'; net.hint = '';
+      return r.j;
+    } catch (e) {
+      const b = (bad[host] ||= { n: 0, until: 0 });
+      b.n++; if (b.n >= 2) b.until = Date.now() + 3 * 60e3;
+      directFailed = true; errs.push('напрямую: ' + e.message);
+      emit({ host, stage: 'direct', kind: e.fast ? 'reset' : 'timeout' });
+    }
+  } else { directFailed = true; errs.push('напрямую: пропущено после недавних сбоев'); }
+  try {
+    const j = await relay(url);
+    if (validate && !validate(j)) throw new Error('шлюз: неожиданный ответ');
+    net.via = 'через шлюз таблицы'; net.hint = 'шлюз';
+    if (directFailed) emit({ host, stage: 'relay-ok', kind: 'relay' });
+    return j;
+  } catch (e) { errs.push(e.message); }
+  for (const [i, p] of PROXIES.entries()) {
+    try {
+      const j = await once(p(url), proxyMs);
+      if (validate && !validate(j)) throw new Error('неожиданный ответ');
+      net.via = 'через прокси ' + (i + 1); net.hint = 'прокси';
+      return j;
+    } catch (e) { errs.push('прокси ' + (i + 1) + ': ' + (e.name === 'AbortError' ? 'нет ответа' : e.message)); }
+  }
+  emit({ host, stage: 'all-failed', kind: 'failed' });
+  throw new Error(host + ' недоступен. ' + errs.join('; '));
 }
