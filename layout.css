@@ -45,7 +45,7 @@ button,.mini,.btn,.seg button,nav button,summary{touch-action:manipulation;-webk
 .panel :not(.scroll)>table:not(.mini-t),.card :not(.scroll)>table{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
 #cfgSheet table{display:block;overflow-x:auto;table-layout:auto;width:100%;-webkit-overflow-scrolling:touch;border-radius:14px}
 #cfgSheet th,#cfgSheet td{white-space:normal;text-align:left;vertical-align:top;overflow-wrap:normal;word-break:normal;min-width:130px;padding:9px 10px}
-#cfgSheet th:first-child,#cfgSheet td:first-child{min-width:170px;font-weight:500;position:sticky;left:0;background:var(--sheet,#fff);z-index:1}
+#cfgSheet th:first-child,#cfgSheet td:first-child{min-width:170px;font-weight:500}
 #fundRes td,#fundRes th{white-space:normal;text-align:left;vertical-align:top;min-width:120px;overflow-wrap:normal}
 #fundRes .dpt,#fundRes .bx{flex-wrap:wrap;gap:8px}
 #fundRes .dpt>div,#fundRes .bx>div{flex:1 1 220px;min-width:min(100%,220px)}
@@ -62,3 +62,5 @@ button,.mini,.btn,.seg button,nav button,summary{touch-action:manipulation;-webk
 #fundRes td:nth-child(4)::before{content:"Риск"}
 #fundRes td:nth-child(5)::before{content:"Комиссии и налог"}
 }
+.sh-head{background:#F8F6F3;box-shadow:0 8px 0 #F8F6F3}
+[data-theme=dark] .sh-head{background:#282521;box-shadow:0 8px 0 #282521}

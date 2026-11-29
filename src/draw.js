@@ -19,30 +19,31 @@ export const drawings = (market, id) => LS('ig_draw:' + market + ':' + id, []);
 export const chartData = () => (cur && cur.c && cur.c.data) || [];
 export function setBand(t0, t1) { if (cur) { cur.band = t0 == null ? null : [t0, t1]; cur.sig = ''; } }
 
+// Библиотека графиков заморожена, её объект нельзя править. Поэтому берём её копию с подменённым createChart и кладём вместо оригинала.
 function wrap(LW) {
-  if (!LW || LW.__ig2) return;
-  try {
-    const orig = LW.createChart;
-    LW.createChart = function (el, ...a) {
-      const ch = orig.call(this, el, ...a), add = ch.addCandlestickSeries.bind(ch);
-      ch.addCandlestickSeries = (...b) => {
-        const s = add(...b), c = { chart: ch, series: s, el, data: [] };
-        const sd = s.setData.bind(s), up = s.update.bind(s);
-        s.setData = (d) => { c.data = d.map((x) => ({ t: x.time, o: x.open, h: x.high, l: x.low, c: x.close })); return sd(d); };
-        s.update = (x) => { const L = c.data[c.data.length - 1]; const n = { t: x.time, o: x.open, h: x.high, l: x.low, c: x.close }; if (L && L.t === n.t) c.data[c.data.length - 1] = n; else c.data.push(n); return up(x); };
-        cap = c; setTimeout(() => mount(c), 0); return s;
-      };
-      return ch;
+  if (!LW || LW.__ig2) return LW;
+  const orig = LW.createChart, copy = { ...LW };
+  copy.createChart = function (el, ...a) {
+    const ch = orig.call(LW, el, ...a), add = ch.addCandlestickSeries.bind(ch);
+    ch.addCandlestickSeries = (...b) => {
+      const s = add(...b), c = { chart: ch, series: s, el, data: [] };
+      const sd = s.setData.bind(s), up = s.update.bind(s);
+      s.setData = (d) => { c.data = d.map((x) => ({ t: x.time, o: x.open, h: x.high, l: x.low, c: x.close })); return sd(d); };
+      s.update = (x) => { const L = c.data[c.data.length - 1]; const n = { t: x.time, o: x.open, h: x.high, l: x.low, c: x.close }; if (L && L.t === n.t) c.data[c.data.length - 1] = n; else c.data.push(n); return up(x); };
+      cap = c; setTimeout(() => mount(c), 0); return s;
     };
-    LW.__ig2 = 1;
-  } catch { /* library is frozen */ }
+    return ch;
+  };
+  copy.__ig2 = 1;
+  return copy;
 }
-if (window.LightweightCharts) wrap(window.LightweightCharts);
-else {
+if (window.LightweightCharts) {
+  try { window.LightweightCharts = wrap(window.LightweightCharts); } catch { /* keep original */ }
+} else {
   Object.defineProperty(window, 'LightweightCharts', {
     configurable: true,
     get() { return undefined; },
-    set(v) { wrap(v); Object.defineProperty(window, 'LightweightCharts', { value: v, writable: true, configurable: true }); },
+    set(v) { let w = v; try { w = wrap(v); } catch { /* keep original */ } Object.defineProperty(window, 'LightweightCharts', { value: w, writable: true, configurable: true }); },
   });
 }
 
