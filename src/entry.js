@@ -23,9 +23,16 @@ document.head.appendChild(css);
 
 function latest() { try { return JSON.parse(localStorage.getItem('ig_journal')) || []; } catch { return []; } }
 
+// Цена из окна актива: план сделки выводит «Вход» = цена последней свечи. Не зависит от того, что график передал свечи.
+function domPx() {
+  const k = [...document.querySelectorAll('#shPlan .k')].find((x) => /Вход/.test((x.querySelector('small') || {}).textContent || ''));
+  const v = k ? parseFloat(((k.querySelector('b') || {}).textContent || '').replace(',', '.')) : NaN;
+  return v > 0 ? v : 0;
+}
+
 function snap() {
   const k = assetKey(), an = getAnalysis(), data = chartData();
-  const px = data.length ? data[data.length - 1].c : (an && an.px) || 0;
+  const px = data.length ? data[data.length - 1].c : domPx() || (an && an.px) || 0;
   return { k, an, data, px };
 }
 
@@ -52,7 +59,7 @@ function waitDialog() {
     const pend = window.__igNet ? window.__igNet.pend.size : 0;
     $('enwL').innerHTML = [
       s.k ? li('good', 'Актив определён', s.k.name + ' (' + s.k.id + ')') : li('bad', 'Актив не определён', 'Закройте окно актива и откройте его заново.'),
-      s.data.length ? li('good', 'График загружен', `${s.data.length} свечей, последняя цена ${fx(s.px)}`) : s.px > 0 ? li('warn', 'График ещё без свечей', 'Цена взята из анализа: ' + fx(s.px)) : li('warn', 'Свечи графика ещё не пришли', pend ? 'Идёт загрузка с биржи, ждём ответ.' : 'Запросов нет: обновите окно актива.'),
+      s.data.length ? li('good', 'График загружен', `${s.data.length} свечей, последняя цена ${fx(s.px)}`) : s.px > 0 ? li('warn', 'Цена взята из окна актива', fx(s.px)) : li('warn', 'Цена ещё не получена', pend ? 'Идёт загрузка с биржи, ждём ответ.' : 'Запросов нет: обновите окно актива.'),
       fees ? li('good', 'Тарифы загружены', 'config/fees.json') : feesErr ? li('bad', 'Тарифы не загрузились', 'config/fees.json: ' + feesErr + '. Нажмите «Полное обновление» в настройках.') : li('warn', 'Загружаю тарифы', 'config/fees.json'),
       s.an ? li('good', 'Комплексный анализ готов', 'счёт ' + f1(s.an.total, 0)) : li(pend ? 'warn' : 'info', 'Комплексный анализ', pend ? 'считается: загружаются свечи и фундаментальные данные.' : 'пока недоступен, запись возможна без него.'),
     ].join('');
