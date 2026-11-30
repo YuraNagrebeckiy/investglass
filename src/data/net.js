@@ -1,46 +1,56 @@
 const PROXIES = [
   (u) => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
   (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
-  (u) => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u),
-  (u) => 'https://thingproxy.freeboard.io/fetch/' + u,
 ];
-const HOLD = 60000, LIMIT = 3;
-export const net = { via: 'напрямую', fails: {} };
+export const net = { via: 'напрямую', bad: {}, dead: {}, fails: {} };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const CANCEL = 'cancelled';
 
-function timed(url, ms) {
+export function reset(host) { delete net.bad[host]; delete net.dead[host]; net.fails[host] = 0; }
+export function mark(host, ok) { if (ok) reset(host); else net.bad[host] = Date.now(); }
+
+function request(url, ms, ctls) {
   const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
-  return fetch(url, { signal: c.signal }).finally(() => clearTimeout(t));
-}
-async function one(url, ms) {
-  const r = await timed(url, ms);
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  try { return JSON.parse(await r.text()); } catch { throw new Error('ответ не в формате JSON'); }
-}
-const why = (e) => (!e ? 'нет ответа' : e.name === 'AbortError' ? 'нет ответа в срок' : /^HTTP|JSON|ответ/.test(e.message) ? e.message : 'соединение не удалось');
-
-// Все адреса опрашиваются одновременно, берётся первый подошедший ответ.
-function race(tasks) {
-  return new Promise((resolve, reject) => {
-    let left = tasks.length, last = null;
-    if (!left) { reject(new Error('нет адресов')); return; }
-    tasks.forEach((t) => t.run().then((j) => resolve({ j, name: t.name }), (e) => { last = e; if (--left === 0) reject(last); }));
-  });
+  ctls.push(c);
+  return fetch(url, { signal: c.signal })
+    .then(async (r) => {
+      if (!r.ok) { const e = new Error('HTTP ' + r.status); e.kind = 'http'; throw e; }
+      return JSON.parse(await r.text());
+    })
+    .catch((e) => { if (!e.kind) e.kind = e.name === 'AbortError' ? 'timeout' : e.name === 'SyntaxError' ? 'format' : 'fail'; throw e; })
+    .finally(() => clearTimeout(t));
 }
 
-export function breaker(host) {
-  const f = net.fails[host];
-  return f && f.n >= LIMIT && Date.now() - f.t < HOLD ? Math.ceil((HOLD - (Date.now() - f.t)) / 1000) : 0;
-}
-
-export async function getJson(url, { timeout = 7000, validate, proxyMs = 9000, alts = [], proxies = true, hint = '' } = {}) {
-  const host = new URL(url).host, wait = breaker(host);
-  if (wait) throw new Error(`${host}: источник не отвечает, следующая попытка через ${wait} с. ${hint}`.trim());
-  const mk = (u, ms, name) => ({ name, run: async () => { const j = await one(u, ms); if (validate && !validate(j)) throw new Error('неожиданный ответ'); return j; } });
-  const ok = (r) => { delete net.fails[host]; net.via = r.name; return r.j; };
-  let last = null;
-  try { return ok(await race([url, ...alts].map((u, i) => mk(u, timeout, i ? 'запасной адрес' : 'напрямую')))); } catch (e) { last = e; }
-  if (proxies) { try { return ok(await race(PROXIES.map((p, i) => mk(p(url), proxyMs, 'через прокси ' + (i + 1))))); } catch (e) { last = e; } }
-  const f = net.fails[host] || { n: 0, t: 0 };
-  net.fails[host] = { n: f.n + 1, t: Date.now() };
-  throw new Error(`${host}: ${why(last)}. ${hint}`.trim());
+// Запросы идут не по цепочке, а с небольшим сдвигом: сначала основной адрес, через 0,7 с запасной, затем публичные прокси.
+// Побеждает первый успешный ответ, остальные отменяются. Если адрес не отвечал недавно, ожидание сокращается.
+export async function getJson(url, { timeout = 7000, validate, proxyMs = 8000, alts = [], proxies = true } = {}) {
+  const host = new URL(url).host;
+  if (net.dead[host] && Date.now() < net.dead[host]) { const e = new Error(host + ': источник сейчас недоступен с вашего подключения'); e.kind = 'dead'; throw e; }
+  const slow = !!net.bad[host] && Date.now() - net.bad[host] < 120000;
+  const ms = slow ? Math.min(timeout, 3500) : timeout, ctls = [];
+  let done = false;
+  const steps = [url, ...alts].map((u, i) => ({ at: i * 700, name: i ? 'запасной адрес' : 'напрямую', url: u, ms }));
+  if (proxies) PROXIES.forEach((p, i) => steps.push({ at: (slow ? 1000 : 1500) + i * 800, name: 'через прокси ' + (i + 1), url: p(url), ms: slow ? 4000 : proxyMs }));
+  const runs = steps.map((s) => (async () => {
+    if (s.at) await sleep(s.at);
+    if (done) { const e = new Error(CANCEL); e.kind = CANCEL; throw e; }
+    const j = await request(s.url, s.ms, ctls);
+    if (validate && !validate(j)) { const e = new Error('неожиданный ответ'); e.kind = 'format'; throw e; }
+    return { j, s };
+  })());
+  try {
+    const { j, s } = await Promise.any(runs);
+    done = true; ctls.forEach((c) => c.abort());
+    net.via = s.name; reset(host);
+    return j;
+  } catch (agg) {
+    done = true;
+    const errs = (agg.errors || [agg]).filter((x) => x && x.kind !== CANCEL), kinds = new Set(errs.map((x) => x.kind));
+    net.bad[host] = Date.now();
+    net.fails[host] = (net.fails[host] || 0) + 1;
+    if (net.fails[host] >= 3) net.dead[host] = Date.now() + 60000;
+    const http = errs.find((x) => x.kind === 'http');
+    const why = kinds.has('format') ? 'пришёл не тот ответ (страница проверки или ошибка сертификата)' : http && !kinds.has('fail') ? http.message : kinds.has('timeout') && !kinds.has('fail') ? 'нет ответа за ' + Math.round(ms / 1000) + ' с' : 'соединение не удалось (блокировка, сертификат или нет связи)';
+    const e = new Error(host + ': ' + why); e.kind = [...kinds][0] || 'fail'; throw e;
+  }
 }

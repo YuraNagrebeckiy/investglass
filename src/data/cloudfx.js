@@ -1,6 +1,6 @@
 const unpack = (a) => a.map((r) => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] }));
 let cfgP = null, pubP = null, pubT = 0;
-const cp = {};
+const memo = {};
 const cfg = () => (cfgP ||= fetch('config/sheets.json', { cache: 'no-store' }).then((r) => r.json()).then((c) => (c && c.url ? c : null)).catch(() => null));
 
 async function tf(url, o, ms) {
@@ -42,32 +42,33 @@ export async function sheetFx(code) {
   return { candles: unpack(x.candles), source: `Google Таблица (${x.source}), данные от ${when}` };
 }
 
-// Копии рынков в таблице: 'stocks' (акции, фонды, IMOEX) и 'crypto'. Ключи свечей: 'SBER|1d', 'BTC-USDT|4h'.
-export function sheetCopy(kind) {
-  const h = cp[kind];
-  if (h && Date.now() - h.t < 120000) return h.p;
+const NAME = { stocks: 'акций', funds: 'фондов', crypto: 'крипты' };
+// Копия рынка в таблице: kind = stocks | funds | crypto. Ответ: { list, candles: { 'SBER|1d': [[t,o,h,l,c,v]] }, updated }.
+export function sheetData(kind) {
+  const m = memo[kind];
+  if (m && Date.now() - m.t < 120000) return m.p;
   const p = (async () => {
     const c = await cfg();
     if (!c) throw new Error('Google Таблица не подключена');
     const r = await tf(`${c.url}?a=pub&k=${kind}`, { redirect: 'follow' }, 25000);
     let j;
-    try { j = await r.json(); } catch { throw new Error('таблица отвечает старой версией скрипта'); }
-    if (!j || !j.ok || !j.list || j.list.length < 5) throw new Error('в таблице пока нет копии: её отправит устройство, где источник открывается (Настройки → Копия данных)');
+    try { j = await r.json(); } catch { throw new Error('таблица отвечает старой версией скрипта: обновите развёртывание'); }
+    if (!j || !j.ok || !j.list || j.list.length < 5) throw new Error(`в таблице пока нет копии ${NAME[kind] || kind}: её отправит устройство, где всё открывается (например, с VPN)`);
     return j;
   })();
-  cp[kind] = { t: Date.now(), p };
-  p.catch(() => { delete cp[kind]; });
+  memo[kind] = { t: Date.now(), p };
+  p.catch(() => { delete memo[kind]; });
   return p;
 }
-export const sheetStocks = () => sheetCopy('stocks');
-export const sheetCrypto = () => sheetCopy('crypto');
+export const sheetStocks = () => sheetData('stocks');
 
-export async function putCopy(kind, body) {
+export async function putData(kind, body) {
   const c = await cfg();
   if (!c) throw new Error('Google Таблица не подключена');
-  const r = await tf(c.url, { method: 'POST', body: JSON.stringify({ a: 'stocksput', kind, ...body }), redirect: 'follow' }, 120000);
+  const r = await tf(c.url, { method: 'POST', body: JSON.stringify({ a: 'dataput', k: kind, ...body }), redirect: 'follow' }, 120000);
   const j = await r.json();
-  if (!j.ok) throw new Error({ auth: 'неверное имя или пароль облака', sanity: 'цены не прошли проверку', bad: 'неверные данные' }[j.err] || j.err || 'ошибка таблицы');
-  delete cp[kind];
+  if (!j.ok) throw new Error({ auth: 'неверное имя или пароль облака', sanity: 'цены не прошли проверку', bad: 'неверные данные', rate: 'слишком часто: повторите через пару минут' }[j.err] || j.err || 'ошибка таблицы');
+  delete memo[kind];
   return j;
 }
+export const putStocks = (b) => putData('stocks', b);
