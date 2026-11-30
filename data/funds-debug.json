@@ -1,129 +1,220 @@
 {
- "updated": "2026-11-30T21:38:14.281Z",
+ "updated": "2026-11-30T21:41:40.021Z",
  "steps": [
   {
-   "name": "TQTF securities",
+   "name": "TQBR classification",
    "status": 200,
-   "ms": 734,
-   "bytes": 1266,
-   "keys": [
-    "securities",
-    "marketdata"
-   ],
-   "securities": {
-    "rows": 0,
-    "columns": [
-     "SECID",
-     "BOARDID",
-     "SHORTNAME",
-     "PREVPRICE",
-     "LOTSIZE",
-     "FACEVALUE",
-     "STATUS",
-     "BOARDNAME",
-     "DECIMALS",
-     "SECNAME",
-     "REMARKS",
-     "MARKETCODE"
-    ],
-    "first": []
-   },
-   "marketdata": {
-    "rows": 0,
-    "columns": [
-     "SECID",
-     "BOARDID",
-     "BID",
-     "BIDDEPTH",
-     "OFFER",
-     "OFFERDEPTH",
-     "SPREAD",
-     "BIDDEPTHT",
-     "OFFERDEPTHT",
-     "OPEN",
-     "LOW",
-     "HIGH"
-    ],
-    "first": []
-   }
-  },
-  {
-   "name": "TQIF securities",
-   "status": 200,
-   "ms": 144,
-   "bytes": 1266,
-   "keys": [
-    "securities",
-    "marketdata"
-   ],
-   "securities": {
-    "rows": 0,
-    "columns": [
-     "SECID",
-     "BOARDID",
-     "SHORTNAME",
-     "PREVPRICE",
-     "LOTSIZE",
-     "FACEVALUE",
-     "STATUS",
-     "BOARDNAME",
-     "DECIMALS",
-     "SECNAME",
-     "REMARKS",
-     "MARKETCODE"
-    ],
-    "first": []
-   },
-   "marketdata": {
-    "rows": 0,
-    "columns": [
-     "SECID",
-     "BOARDID",
-     "BID",
-     "BIDDEPTH",
-     "OFFER",
-     "OFFERDEPTH",
-     "SPREAD",
-     "BIDDEPTHT",
-     "OFFERDEPTHT",
-     "OPEN",
-     "LOW",
-     "HIGH"
-    ],
-    "first": []
-   }
-  },
-  {
-   "name": "all shares boards",
-   "status": 200,
-   "ms": 288,
-   "bytes": 31233,
-   "keys": [
-    "securities"
-   ],
-   "securities": {
-    "rows": 771,
-    "columns": [
-     "SECID",
-     "BOARDID",
-     "SHORTNAME",
-     "PREVPRICE"
-    ],
-    "first": [
-     [
-      "ABRD",
-      "SMAL",
-      "АбрауДюрсо",
-      120
-     ],
-     [
-      "AFKS",
-      "SMAL",
-      "Система ао",
-      7.97
+   "rows": 512,
+   "groups": {
+    "INSTRID=EQIN|SECTYPE=1|LEVEL=2": {
+     "count": 30,
+     "sample": [
+      "ABIO iАРТГЕН ао",
+      "AKRN Акрон",
+      "APTK Аптеки36и6",
+      "BAZA iБАЗИС",
+      "BTBR iВ2В-РТС",
+      "DATA iАренадата"
      ]
-    ]
+    },
+    "INSTRID=EQIN|SECTYPE=1|LEVEL=3": {
+     "count": 121,
+     "sample": [
+      "ABRD АбрауДюрсо",
+      "AMEZ АшинскийМЗ",
+      "APRI АПРИ",
+      "ARSA Арсагера",
+      "ASSB АстрЭнСб",
+      "AVAN Авангрд-ао"
+     ]
+    },
+    "INSTRID=EQIN|SECTYPE=1|LEVEL=1": {
+     "count": 62,
+     "sample": [
+      "AFKS Система ао",
+      "AFLT Аэрофлот",
+      "ALRS АЛРОСА ао",
+      "AQUA ИНАРКТИКА",
+      "ASTR iАстра ао",
+      "BELU НоваБев ао"
+     ]
+    },
+    "INSTRID=IFTF|SECTYPE=J|LEVEL=1": {
+     "count": 120,
+     "sample": [
+      "AIIQ AIIQ ETF",
+      "AKAI AKAI ETF",
+      "AKBC AKBC ETF",
+      "AKCN AKCN ETF",
+      "AKFB AKFB ETF",
+      "AKFN AKFN ETF"
+     ]
+    },
+    "INSTRID=EQIN|SECTYPE=2|LEVEL=3": {
+     "count": 41,
+     "sample": [
+      "BANEP Башнефт ап",
+      "BISVP БашИнСв ап",
+      "BSPBP БСП ап",
+      "CNTLP Телеграф-п",
+      "DZRDP ДонскЗР п",
+      "GAZAP ГАЗ ап"
+     ]
+    },
+    "INSTRID=IFAY|SECTYPE=J|LEVEL=1": {
+     "count": 1,
+     "sample": [
+      "CNYM CNYM ETF"
+     ]
+    },
+    "INSTRID=IFTF|SECTYPE=J|LEVEL=3": {
+     "count": 1,
+     "sample": [
+      "MONY MONY ETF"
+     ]
+    },
+    "INSTRID=EQIN|SECTYPE=2|LEVEL=1": {
+     "count": 5,
+     "sample": [
+      "MTLRP Мечел ап",
+      "RTKMP Ростел -ап",
+      "SBERP Сбербанк-п",
+      "TATNP Татнфт 3ап",
+      "TRNFP Транснф ап"
+     ]
+    },
+    "INSTRID=EQIN|SECTYPE=D|LEVEL=3": {
+     "count": 1,
+     "sample": [
+      "OKEY OKEY-гдр"
+     ]
+    },
+    "INSTRID=IFA1|SECTYPE=9|LEVEL=3": {
+     "count": 30,
+     "sample": [
+      "RU0005418747 ФондПервый",
+      "RU0006922010 ФондКонс",
+      "RU0006922044 БКСАкцрост",
+      "RU000A0HGNG6 АрсагераФА",
+      "RU000A0HGNH4 ПИФАрсСИ",
+      "RU000A0JP773 БКС РосАкц"
+     ]
+    },
+    "INSTRID=IFA1|SECTYPE=B|LEVEL=3": {
+     "count": 55,
+     "sample": [
+      "RU000A0JPZL7 АкБрс-Инв",
+      "RU000A0JPZP8 АкБрс-Прсп",
+      "RU000A0JRHC0 ПИФ АТРИУМ",
+      "RU000A0JUYB1 ЗПИФЛофтин",
+      "RU000A0JWCE7 Перловский",
+      "RU000A0JXP78 ЗПИФДОМ.РФ"
+     ]
+    },
+    "INSTRID=IFA1|SECTYPE=A|LEVEL=3": {
+     "count": 39,
+     "sample": [
+      "RU000A0JUR61 ПИФ КОНСЕР",
+      "RU000A0ZZCD8 ИПИФМирИнв",
+      "RU000A0ZZVH9 ГПБУАЕОбИП",
+      "RU000A102PE0 Фондсуб1",
+      "RU000A102PF7 Фондсуб2",
+      "RU000A102PQ4 ФондСубРуб"
+     ]
+    },
+    "INSTRID=IFA1|SECTYPE=B|LEVEL=2": {
+     "count": 4,
+     "sample": [
+      "RU000A101NK4 ЗПИФ ФПР",
+      "XACCSK Акцент 5",
+      "XHOUSE ЗПИФ ИНВНД",
+      "XWIMRD ВИМ РД 3"
+     ]
+    },
+    "INSTRID=IFA1|SECTYPE=B|LEVEL=1": {
+     "count": 1,
+     "sample": [
+      "RU000A102N77 ЗПИФРД"
+     ]
+    },
+    "INSTRID=EQIN|SECTYPE=2|LEVEL=2": {
+     "count": 1,
+     "sample": [
+      "SNGSP Сургнфгз-п"
+     ]
+    }
    }
+  },
+  {
+   "name": "names that look like funds",
+   "hint": [
+    "AIIQ | AIIQ ETF | БПИФ Первая ИИнтеллект | IFTF/J/1",
+    "AKAI | AKAI ETF | БПИФ Антиинфляционный | IFTF/J/1",
+    "AKBC | AKBC ETF | БПИФ Альфа Индекс голуб фишек | IFTF/J/1",
+    "AKCN | AKCN ETF | БПИФ Альфа Индекс потреб сект | IFTF/J/1",
+    "AKFB | AKFB ETF | БПИФ Альфа Обл с перем купоном | IFTF/J/1",
+    "AKFN | AKFN ETF | БПИФ Альфа Индекс финансов | IFTF/J/1",
+    "AKGD | AKGD ETF | БПИФ Альфа Капитал Золото | IFTF/J/1",
+    "AKGP | AKGP ETF | БПИФ АльфаКап Управ валют обл | IFTF/J/1",
+    "AKHT | AKHT ETF | БПИФ Альфа Капитал ИТ Лидеры | IFTF/J/1",
+    "AKIE | ETF AKIE | БПИФ Альфа Упр Акции с доходом | IFTF/J/1",
+    "AKMB | ETF AKMB | БПИФ Альфа Управляем облигации | IFTF/J/1",
+    "AKMC | AKMC ETF | БПИФ Альфа Денежный рынок Юани | IFTF/J/1",
+    "AKME | ETF AKME | БПИФ Альфа Управляем Акции | IFTF/J/1",
+    "AKMM | AKMM ETF | БПИФ Альфа Денежный рынок | IFTF/J/1",
+    "AKMP | AKMP ETF | БПИФ Альфа Денежный рынок Плюс | IFTF/J/1",
+    "AKPP | AKPP ETF | БПИФ Альфа Платина-Палладий | IFTF/J/1",
+    "AKQU | AKQU ETF | БПИФ Альфа Капитал Квант | IFTF/J/1",
+    "AKUP | AKUP ETF | Альфа-Капитал Умный портфель | IFTF/J/1",
+    "AMFL | AMFL ETF | БПИФ АТОН – Флоатеры | IFTF/J/1",
+    "AMGB | AMGB ETF | БПИФ АТОН - Длинные ОФЗ | IFTF/J/1",
+    "AMGL | AMGL ETF | АТОН - Накопительный в Золоте | IFTF/J/1",
+    "AMIX | AMIX ETF | АТОН – Индекс МосБиржи | IFTF/J/1",
+    "AMNR | AMNR ETF | АТОН – Накопительный в рублях | IFTF/J/1",
+    "AMNY | AMNY ETF | АТОН - Накопительный в юанях | IFTF/J/1",
+    "AMRE | AMRE ETF | БПИФ АТОН – Российские акции + | IFTF/J/1"
+   ]
+  },
+  {
+   "name": "boards of shares market",
+   "status": 200,
+   "boards": [
+    "EQBR Основной режим: А1-Акции и паи - безадрес.",
+    "EQBS Основной режим: А2-Акции и паи - безадрес.",
+    "EQCC ЦК - режим основных торгов - безадрес.",
+    "EQDE Основной режим: Акции Д - безадрес.",
+    "EQDP Крупные пакеты - Акции - безадрес.",
+    "EQLI Основной режим: И-Акции - безадрес.",
+    "EQLV Основной режим: В-Акции и РДР - безадрес.",
+    "EQNE Основной режим: Акции и паи внесписочные - безадрес.",
+    "EQNL Основной режим: Б-Акции и паи - безадрес.",
+    "EQTD Т0: ETF (USD) - безадрес.",
+    "EQTU Т0: ETF (EUR) - безадрес.",
+    "SMAL Т+: Неполные лоты (акции) - безадрес.",
+    "SPEQ Поставка по СК (акции)",
+    "TQBE Т+: Акции и ДР (EUR) - безадрес.",
+    "TQBR Т+: Акции и ДР - безадрес.",
+    "TQBS Т+: А2-Акции и паи - безадрес.",
+    "TQDE Т+: Акции Д - безадрес.",
+    "TQDP Крупные пакеты - Акции - безадрес.",
+    "TQFD Т+: ПАИ (USD) - безадрес.",
+    "TQFE Т+: ПАИ (EUR) - безадрес.",
+    "TQIF Т+: Паи - безадрес.",
+    "TQLI Т+: И-Акции - безадрес.",
+    "TQLV Т+: В-Акции и ДР - безадрес.",
+    "TQNE Т+: Акции, паи и ДР внесписочные - безадрес.",
+    "TQNL Т+: Б-Акции и паи - безадрес.",
+    "TQPD Т+: Акции ПИР (USD) - безадрес.",
+    "TQPE Т+: Акции ПИР (EUR) - безадрес.",
+    "TQPH Т+: Акции ПИР (HKD) - безадрес.",
+    "TQPI Т+: Акции ПИР - безадрес.",
+    "TQPY Т+: Акции ПИР (CNY) - безадрес.",
+    "TQTD Т+: ETF (USD) - безадрес.",
+    "TQTE Т+: ETF (EUR) - безадрес.",
+    "TQTF Т+: ETF - безадрес.",
+    "TQTH Т+: ПАИ (HKD) - безадрес.",
+    "TQTY Т+: ПАИ (CNY) - безадрес."
+   ]
   }
  ]
 }
