@@ -1,6 +1,6 @@
 const unpack = (a) => a.map((r) => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] }));
 let cfgP = null, pubP = null, pubT = 0;
-const sets = {};
+const cp = {};
 const cfg = () => (cfgP ||= fetch('config/sheets.json', { cache: 'no-store' }).then((r) => r.json()).then((c) => (c && c.url ? c : null)).catch(() => null));
 
 async function tf(url, o, ms) {
@@ -42,31 +42,32 @@ export async function sheetFx(code) {
   return { candles: unpack(x.candles), source: `Google Таблица (${x.source}), данные от ${when}` };
 }
 
-// Копия рынка в таблице: 'stocks', 'crypto' или 'funds'. Свечи по ключам 'SBER|1d', 'BTC-USDT|4h'.
-export function sheetSet(name) {
-  const hit = sets[name];
-  if (hit && Date.now() - hit.t < 120000) return hit.p;
+// Копии рынков в таблице: 'stocks' (акции, фонды, IMOEX) и 'crypto'. Ключи свечей: 'SBER|1d', 'BTC-USDT|4h'.
+export function sheetCopy(kind) {
+  const h = cp[kind];
+  if (h && Date.now() - h.t < 120000) return h.p;
   const p = (async () => {
     const c = await cfg();
     if (!c) throw new Error('Google Таблица не подключена');
-    const r = await tf(`${c.url}?a=pub&k=${name}`, { redirect: 'follow' }, 30000);
+    const r = await tf(`${c.url}?a=pub&k=${kind}`, { redirect: 'follow' }, 25000);
     let j;
     try { j = await r.json(); } catch { throw new Error('таблица отвечает старой версией скрипта'); }
-    if (!j || !j.ok || !j.list || j.list.length < 5) throw new Error('в таблице пока нет копии «' + name + '»: её отправит устройство, где источник открывается');
+    if (!j || !j.ok || !j.list || j.list.length < 5) throw new Error('в таблице пока нет копии: её отправит устройство, где источник открывается (Настройки → Копия данных)');
     return j;
   })();
-  sets[name] = { t: Date.now(), p };
-  p.catch(() => { delete sets[name]; });
+  cp[kind] = { t: Date.now(), p };
+  p.catch(() => { delete cp[kind]; });
   return p;
 }
-export const sheetStocks = () => sheetSet('stocks');
+export const sheetStocks = () => sheetCopy('stocks');
+export const sheetCrypto = () => sheetCopy('crypto');
 
-export async function putSet(set, body) {
+export async function putCopy(kind, body) {
   const c = await cfg();
   if (!c) throw new Error('Google Таблица не подключена');
-  const r = await tf(c.url, { method: 'POST', body: JSON.stringify({ a: 'setput', set, ...body }), redirect: 'follow' }, 120000);
+  const r = await tf(c.url, { method: 'POST', body: JSON.stringify({ a: 'stocksput', kind, ...body }), redirect: 'follow' }, 120000);
   const j = await r.json();
-  if (!j.ok) throw new Error({ auth: 'неверное имя или пароль облака', sanity: 'цены не прошли проверку', bad: 'неверные данные или старая версия скрипта таблицы' }[j.err] || j.err || 'ошибка таблицы');
-  delete sets[set];
+  if (!j.ok) throw new Error({ auth: 'неверное имя или пароль облака', sanity: 'цены не прошли проверку', bad: 'неверные данные' }[j.err] || j.err || 'ошибка таблицы');
+  delete cp[kind];
   return j;
 }

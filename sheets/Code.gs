@@ -1,19 +1,18 @@
-// InvestGlass: хранение данных пользователей, курсов валют и копии акций в Google Таблице.
+// InvestGlass: хранение данных пользователей, курсов валют, копий рынков и новостей в Google Таблице.
 // Вставьте этот код в Расширения -> Apps Script (в самой таблице) и опубликуйте как веб-приложение.
 // Подробная инструкция: sheets/README.md
 var MAX_PART = 40000;
 var FX_CODES = ['USD', 'EUR', 'CNY'];
 var FX_SHEET = 'Курсы';
-var ST_SHEET = 'Акции';
-var ST_LIST = 'Акции список';
-var ST_HEAD = ['Тикер', 'ТФ', 'Время unix', 'Дата и время', 'Откр', 'Макс', 'Мин', 'Закр', 'Объём'];
-var STL_HEAD = ['Тикер', 'Название', 'Уровень', 'Цена', 'Оборот', 'Изм. за день %', 'Обновлено'];
+var COPY = { stocks: ['Акции', 'Акции список'], crypto: ['Крипта', 'Крипта список'] };
+var CP_HEAD = ['Тикер', 'ТФ', 'Обновлено', 'Свечи JSON: [время, откр, макс, мин, закр, объём]'];
+var CPL_HEAD = ['Тикер', 'Название', 'Уровень', 'Цена', 'Оборот', 'Изм. за день %', 'Обновлено', 'Площадка'];
 
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 
 function doGet(e) {
   var p = (e && e.parameter) || {};
-  if (p.a === 'pub') return json_(p.k === 'stocks' ? stocksRead_() : pubGet_());
+  if (p.a === 'pub') return json_(p.k === 'stocks' || p.k === 'crypto' ? copyRead_(p.k) : p.k === 'news' ? newsRead_() : pubGet_());
   return ContentService.createTextOutput('InvestGlass sync работает');
 }
 
@@ -21,7 +20,7 @@ function doPost(e) {
   var out;
   try {
     var q = JSON.parse(e.postData.contents);
-    out = q.a === 'pubrefresh' ? refreshFx_(false) : q.a === 'stocksput' ? stocksPut_(q) : handle(q);
+    out = q.a === 'pubrefresh' ? refreshFx_(false) : q.a === 'stocksput' ? copyPut_(q) : handle(q);
   } catch (err) { out = { ok: false, err: 'server: ' + err }; }
   return json_(out);
 }
@@ -47,7 +46,7 @@ function hex_(s) {
     .map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
 }
 
-// Проверка имени и ключа пользователя (как при сохранении данных). Пять неверных попыток блокируют имя на 10 минут.
+// Проверка имени и ключа пользователя. Пять неверных попыток блокируют имя на 10 минут.
 function authUser_(q) {
   var n = String(q.n || '').trim().toLowerCase();
   if (n.length < 2 || n.length > 24 || !q.t) return false;
@@ -64,34 +63,39 @@ function authUser_(q) {
   return false;
 }
 
-// ---------- Копия акций MOEX: её присылает устройство, у которого Мосбиржа открывается ----------
-// Листы «Акции список» (тикер, название, цена) и «Акции» (свечи: дневные для всех, часовые для самых торгуемых).
+// ---------- Копии рынков: их присылает устройство, у которого источники открываются ----------
+// stocks: акции, фонды и IMOEX Мосбиржи. crypto: топ-100 OKX. Лист «... список» с ценами и лист со свечами (JSON в ячейке).
 
-function stocksRead_() {
-  var L = plainSheet_(ST_LIST, STL_HEAD), S = plainSheet_(ST_SHEET, ST_HEAD);
+function copyRead_(kind) {
+  var names = COPY[kind], L = plainSheet_(names[1], CPL_HEAD), S = plainSheet_(names[0], CP_HEAD);
   var lv = L.getDataRange().getValues(), sv = S.getDataRange().getValues(), list = [], candles = {}, upd = '', i;
   for (i = 1; i < lv.length; i++) {
     if (!lv[i][0]) continue;
-    list.push({ id: String(lv[i][0]), name: String(lv[i][1]), board: 'TQBR', level: Number(lv[i][2]) || null, price: Number(lv[i][3]), vol: Number(lv[i][4]) || 0, chg24: Number(lv[i][5]) || 0 });
+    list.push({ id: String(lv[i][0]), name: String(lv[i][1]), board: String(lv[i][7] || (kind === 'stocks' ? 'TQBR' : '')), level: Number(lv[i][2]) || null, price: Number(lv[i][3]), vol: Number(lv[i][4]) || 0, chg24: Number(lv[i][5]) || 0 });
     if (String(lv[i][6]) > upd) upd = String(lv[i][6]);
   }
   for (i = 1; i < sv.length; i++) {
-    var r = sv[i];
-    if (!r[0]) continue;
-    var k = r[0] + '|' + r[1];
-    (candles[k] = candles[k] || []).push([Number(r[2]), Number(r[4]), Number(r[5]), Number(r[6]), Number(r[7]), Number(r[8])]);
+    if (!sv[i][0] || !sv[i][3]) continue;
+    try { var a = JSON.parse(String(sv[i][3])); if (a && a.length) candles[sv[i][0] + '|' + sv[i][1]] = a; } catch (e) { /* битая строка пропускается */ }
   }
   return { ok: true, updated: upd, list: list, candles: candles };
 }
 
-function stocksPut_(q) {
+function packCandles_(arr) {
+  var a = arr.map(function (k) { return [k[0], +Number(k[1]).toPrecision(8), +Number(k[2]).toPrecision(8), +Number(k[3]).toPrecision(8), +Number(k[4]).toPrecision(8), Math.round(Number(k[5]) || 0)]; });
+  var s = JSON.stringify(a);
+  while (s.length > 48000 && a.length > 20) { a = a.slice(Math.ceil(a.length / 10)); s = JSON.stringify(a); }
+  return s;
+}
+
+function copyPut_(q) {
   if (!authUser_(q)) return { ok: false, err: 'auth' };
-  var d = q.d || {}, list = d.list, cs = d.candles;
-  if (!list || !cs || list.length < 5 || list.length > 120) return { ok: false, err: 'bad' };
-  var lock = LockService.getScriptLock();
-  lock.waitLock(30000);
+  var kind = q.kind === 'crypto' ? 'crypto' : 'stocks', d = q.d || {}, list = d.list, cs = d.candles;
+  if (!list || !cs || list.length < 5 || list.length > 160) return { ok: false, err: 'bad' };
+  var lock = LockService.getDocumentLock();
+  lock.waitLock(20000);
   try {
-    var old = stocksRead_(), chk = 0, bad = 0;
+    var old = copyRead_(kind), chk = 0, bad = 0;
     list.forEach(function (s) {
       var o = old.candles[s.id + '|1d'], nw = cs[s.id] && cs[s.id]['1d'];
       if (o && o.length && nw && nw.length) { chk++; var r = nw[nw.length - 1][4] / o[o.length - 1][4]; if (!(r > 0.6 && r < 1.6)) bad++; }
@@ -99,27 +103,85 @@ function stocksPut_(q) {
     if (chk >= 5 && bad > chk / 3) return { ok: false, err: 'sanity' };
     var rows = [], now = new Date().toISOString();
     Object.keys(cs).forEach(function (id) {
-      ['1d', '1h'].forEach(function (tf) {
-        (cs[id][tf] || []).forEach(function (k) {
-          rows.push([id, tf, k[0], new Date((k[0] + 10800) * 1000).toISOString().slice(0, 16).replace('T', ' '), k[1], k[2], k[3], k[4], k[5]]);
-        });
+      ['1d', '4h', '1h'].forEach(function (tf) {
+        if (cs[id][tf] && cs[id][tf].length > 10) rows.push([id, tf, now, packCandles_(cs[id][tf])]);
       });
     });
-    if (rows.length < 100) return { ok: false, err: 'bad' };
-    var L = plainSheet_(ST_LIST, STL_HEAD), S = plainSheet_(ST_SHEET, ST_HEAD);
-    var lrows = list.map(function (s) { return [s.id, s.name, s.level || '', s.price, s.vol, s.chg24, now]; });
-    L.getRange(2, 1, Math.max(L.getMaxRows() - 1, 1), 7).clearContent();
-    L.getRange(2, 1, lrows.length, 7).setValues(lrows);
+    if (rows.length < 5) return { ok: false, err: 'bad' };
+    var names = COPY[kind], L = plainSheet_(names[1], CPL_HEAD), S = plainSheet_(names[0], CP_HEAD);
+    var lrows = list.map(function (s) { return [s.id, s.name, s.level || '', s.price, s.vol, s.chg24, now, s.board || '']; });
+    L.getRange(1, 1, 1, 8).setValues([CPL_HEAD]);
+    L.getRange(2, 1, Math.max(L.getMaxRows() - 1, 1), 8).clearContent();
+    L.getRange(2, 1, lrows.length, 8).setValues(lrows);
+    S.getRange(1, 1, 1, 9).clearContent();
+    S.getRange(1, 1, 1, 4).setValues([CP_HEAD]);
     S.getRange(2, 1, Math.max(S.getMaxRows() - 1, 1), 9).clearContent();
-    S.getRange(2, 1, rows.length, 9).setValues(rows);
+    S.getRange(2, 1, rows.length, 4).setNumberFormat('@');
+    S.getRange(2, 1, rows.length, 4).setValues(rows);
     return { ok: true, updated: now, tickers: list.length, rows: rows.length };
   } finally { lock.releaseLock(); }
+}
+
+// ---------- Новости: заголовки из открытых RSS-лент. Читаются на серверах Google, кэш 20 минут ----------
+var NEWS_FEEDS = [
+  ['РБК', 'https://rssexport.rbc.ru/rbcnews/news/30/full.rss', 'ru'],
+  ['Коммерсантъ', 'https://www.kommersant.ru/RSS/section-economics.xml', 'ru'],
+  ['Интерфакс', 'https://www.interfax.ru/rss.asp', 'ru'],
+  ['Cointelegraph', 'https://cointelegraph.com/rss', 'crypto'],
+  ['ForkLog', 'https://forklog.com/feed', 'crypto'],
+  ['CoinDesk', 'https://www.coindesk.com/arc/outboundfeeds/rss/', 'crypto']
+];
+
+function decodeEnt_(s) {
+  return String(s).replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&#(\d+);/g, function (m, n) { return String.fromCharCode(Number(n)); })
+    .replace(/&laquo;/g, '«').replace(/&raquo;/g, '»').replace(/&mdash;/g, '—').replace(/&ndash;/g, '–')
+    .replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    .replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function tag_(x, name) {
+  var m = new RegExp('<' + name + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + name + '>', 'i').exec(x);
+  return m ? decodeEnt_(m[1]) : '';
+}
+
+function parseFeed_(xml, src, grp) {
+  var out = [], re = /<item[\s>][\s\S]*?<\/item>/gi, m;
+  while ((m = re.exec(xml)) && out.length < 30) {
+    var it = m[0], t = tag_(it, 'title'), u = tag_(it, 'link'), ts = Date.parse(tag_(it, 'pubDate') || tag_(it, 'dc:date'));
+    if (!t || !/^https?:\/\//.test(u)) continue;
+    out.push({ s: src, g: grp, t: t, u: u, d: isFinite(ts) ? Math.floor(ts / 1000) : 0 });
+  }
+  return out;
+}
+
+function newsRead_() {
+  var cache = CacheService.getScriptCache(), c = cache.get('news_v1');
+  if (c) return JSON.parse(c);
+  var reqs = NEWS_FEEDS.map(function (f) { return { url: f[1], muteHttpExceptions: true, followRedirects: true, headers: { 'User-Agent': 'Mozilla/5.0 InvestGlass' } }; });
+  var resp = [];
+  try { resp = UrlFetchApp.fetchAll(reqs); } catch (e) { resp = []; }
+  var items = [], ok = [], bad = [];
+  resp.forEach(function (r, i) {
+    var name = NEWS_FEEDS[i][0];
+    try {
+      var a = r.getResponseCode() === 200 ? parseFeed_(r.getContentText(), name, NEWS_FEEDS[i][2]) : [];
+      if (a.length) { ok.push(name); items = items.concat(a); } else bad.push(name);
+    } catch (e) { bad.push(name); }
+  });
+  items.sort(function (a, b) { return b.d - a.d; });
+  if (!items.length) { var fail = { ok: false, err: 'ленты не ответили', failed: bad }; try { cache.put('news_v1', JSON.stringify(fail), 60); } catch (e) { /* ignore */ } return fail; }
+  var out = { ok: true, updated: new Date().toISOString(), sources: ok, failed: bad, items: items.slice(0, 120) };
+  var s = JSON.stringify(out);
+  if (s.length > 95000) { out.items = items.slice(0, 70); s = JSON.stringify(out); }
+  try { cache.put('news_v1', s, 1200); } catch (e) { /* too big */ }
+  return out;
 }
 
 // ---------- Курсы валют: обычная таблица на листе «Курсы» в этой же Google Таблице ----------
 // Строка = день. Для каждой валюты пять граф: откр, макс, мин, закр, объём. В строке 2 справа указаны источники и время обновления.
 // Раз в сутки данные обновляет триггер dailyFx (см. installDaily). Если данные старше 20 часов, их обновит любой запрос приложения.
-// Приложение читает этот лист, когда интернет-источники недоступны. Вручную править лист можно: цены берутся из граф «закр».
 
 function fxHead_() {
   var h = ['Дата'];
@@ -289,6 +351,7 @@ function handle(q) {
     if (String(users[row - 1][1]) !== th) { cache.put(ck, String(fails + 1), 600); return { ok: false, err: 'auth' }; }
     cache.remove(ck);
     var ver = String(users[row - 1][3] || '');
+    if (q.a === 'chk') return { ok: true, ver: ver };
     if (q.a === 'reg') return { ok: true, created: false, ver: ver };
     var all = D.getDataRange().getValues();
     if (q.a === 'load') {

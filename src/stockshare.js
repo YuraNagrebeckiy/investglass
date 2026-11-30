@@ -1,10 +1,10 @@
-// Копии рынков для устройств, где источник закрыт: устройство с открытым доступом отправляет акции, крипту и фонды в Google Таблицу.
-import { stocks, candles, funds } from './data/moex.js';
+// Копия данных для устройств, где источники закрыты: устройство с открытым доступом (например, с VPN) отправляет акции, фонды, IMOEX и крипту в Google Таблицу.
+import * as moex from './data/moex.js';
 import * as okx from './data/okx.js';
-import { putSet } from './data/cloudfx.js';
+import { putCopy } from './data/cloudfx.js';
 
 const $ = (id) => document.getElementById(id);
-const LAST = 'stockshare_t_', TRY = 'stockshare_try';
+const LAST = (k) => 'copyshare_t_' + k, TRY = (k) => 'copyshare_try_' + k;
 const prof = () => localStorage.getItem('ig_user') || '';
 const tok = () => sessionStorage.getItem('cloud_tok') || localStorage.getItem('cloud_tok');
 const logged = () => { try { const s = JSON.parse(sessionStorage.getItem('auth_session') || localStorage.getItem('auth_session')); return !!(s && s.name === prof() && tok()); } catch { return false; } };
@@ -12,99 +12,85 @@ const fmt = (t) => (t ? new Date(+t).toLocaleString('ru-RU', { dateStyle: 'short
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const slim = (a, n) => a.slice(-n).map((c) => [c.t, c.o, c.h, c.l, c.c, c.v]);
 
-async function pool(jobs, fn, step, size = 4, gap = 150) {
-  const cs = {};
+async function pool(jobs, run, size, gap, log) {
   let i = 0, done = 0;
-  const w = async () => {
+  const worker = async () => {
     while (i < jobs.length) {
-      const [id, tf] = jobs[i++];
-      try { const c = await fn(id, tf); if (c.length > 10) (cs[id] ||= {})[tf] = slim(c, tf === '1h' ? 300 : 250); } catch { /* пропуск */ }
-      step(++done, jobs.length);
+      const j = jobs[i++];
+      try { await run(j); } catch { /* пропуск */ }
+      log(`Загружено ${++done} из ${jobs.length}`);
       await sleep(gap);
     }
   };
-  await Promise.all(Array.from({ length: size }, w));
-  return cs;
+  await Promise.all(Array.from({ length: size }, worker));
 }
 
-const SETS = {
-  stocks: {
-    name: 'Акции MOEX', hours: 6,
-    async gather(step) {
-      const list = (await stocks([1, 2], { live: true })).slice(0, 40), jobs = [];
-      list.forEach((s, k) => { jobs.push([s.id, '1d']); if (k < 15) jobs.push([s.id, '1h']); });
-      jobs.push(['IMOEX', '1d']);
-      const cs = await pool(jobs, (id, tf) => candles(id, tf, id === 'IMOEX' ? 'index' : 'shares/boards/TQBR', { live: true }), step);
-      return { list, cs };
-    },
-  },
-  funds: {
-    name: 'Фонды MOEX', hours: 6,
-    async gather(step) {
-      const list = (await funds({ live: true })).filter((x) => x.vol > 0).slice(0, 40), jobs = [], board = {};
-      list.forEach((s, k) => { board[s.id] = s.board; jobs.push([s.id, '1d']); if (k < 10) jobs.push([s.id, '1h']); });
-      const cs = await pool(jobs, (id, tf) => candles(id, tf, 'shares/boards/' + (board[id] || 'TQTF'), { live: true }), step);
-      return { list, cs };
-    },
-  },
-  crypto: {
-    name: 'Крипта OKX', hours: 3,
-    async gather(step) {
-      const list = await okx.topUsdt(60, { live: true }), jobs = [];
-      list.forEach((s, k) => { jobs.push([s.id, '1d'], [s.id, '4h']); if (k < 15) jobs.push([s.id, '1h']); });
-      const cs = await pool(jobs, (id, tf) => okx.candles(id, tf, 300, { live: true }), step, 4, 220);
-      return { list, cs };
-    },
-  },
-};
+export async function shareStocks(log = () => {}) {
+  log('Проверяю, открывается ли Мосбиржа…');
+  const st = (await moex.stocks([1, 2], { live: true })).slice(0, 40);
+  let fd = [];
+  try { fd = (await moex.funds({ live: true })).filter((x) => x.vol > 0).slice(0, 40); } catch { /* фонды необязательны */ }
+  const list = [...st, ...fd], cs = {}, jobs = [];
+  list.forEach((s, k) => { jobs.push([s.id, '1d', s.board]); if (k < 15) jobs.push([s.id, '1h', s.board]); });
+  jobs.push(['IMOEX', '1d', 'index']);
+  await pool(jobs, async ([id, tf, board]) => {
+    const c = await moex.candles(id, tf, board === 'index' ? 'index' : 'shares/boards/' + board, { live: true });
+    if (c.length > 10) (cs[id] ||= {})[tf] = slim(c, tf === '1d' ? 250 : 300);
+  }, 4, 120, log);
+  const ok = list.filter((s) => cs[s.id] && cs[s.id]['1d']);
+  if (ok.filter((s) => s.board === 'TQBR').length < 5) throw new Error('получено слишком мало данных, попробуйте позже');
+  log('Отправляю в Google Таблицу…');
+  const r = await putCopy('stocks', { n: prof(), t: tok(), d: { list: ok, candles: cs } });
+  localStorage.setItem(LAST('stocks'), String(Date.now()));
+  return { ...r, funds: ok.filter((s) => s.board !== 'TQBR').length };
+}
 
-export async function shareSet(set, log = () => {}) {
-  const S = SETS[set];
-  log(S.name + ': проверяю источник…');
-  const { list, cs } = await S.gather((d, n) => log(`${S.name}: загружено ${d} из ${n}`));
-  const ok = list.filter((s) => cs[s.id] && (cs[s.id]['1d'] || cs[s.id]['4h']));
-  if (ok.length < 5) throw new Error('получено слишком мало данных');
-  log(S.name + ': отправляю в таблицу…');
-  const r = await putSet(set, { n: prof(), t: tok(), d: { list: ok, candles: cs } });
-  localStorage.setItem(LAST + set, String(Date.now()));
+export async function shareCrypto(log = () => {}) {
+  log('Проверяю, открывается ли OKX…');
+  const list = await okx.topUsdt(100, { live: true }), cs = {}, jobs = [];
+  list.forEach((s, k) => { jobs.push([s.id, '4h', 150]); jobs.push([s.id, '1d', 150]); if (k < 20) jobs.push([s.id, '1h', 120]); });
+  await pool(jobs, async ([id, tf, n]) => {
+    const c = await okx.candles(id, tf, n, { live: true });
+    if (c.length > 10) (cs[id] ||= {})[tf] = slim(c, n);
+  }, 4, 450, log);
+  const ok = list.filter((s) => cs[s.id] && cs[s.id]['1d']);
+  if (ok.length < 20) throw new Error('получено слишком мало данных, попробуйте позже');
+  log('Отправляю в Google Таблицу…');
+  const r = await putCopy('crypto', { n: prof(), t: tok(), d: { list: ok, candles: cs } });
+  localStorage.setItem(LAST('crypto'), String(Date.now()));
   return r;
 }
 
-export async function shareAll(log = () => {}, force = false) {
-  const out = [];
-  for (const set of Object.keys(SETS)) {
-    const due = force || Date.now() - (+localStorage.getItem(LAST + set) || 0) >= SETS[set].hours * 3600e3;
-    if (!due) continue;
-    try { out.push([set, true, await shareSet(set, log)]); } catch (e) { out.push([set, false, e.message]); }
-  }
-  return out;
-}
+const KINDS = { stocks: ['Акции, фонды, IMOEX', shareStocks], crypto: ['Крипта OKX', shareCrypto] };
 
 async function auto() {
-  if (!logged() || document.hidden) return;
-  if (Date.now() - (+localStorage.getItem(TRY) || 0) < 30 * 60e3) return;
-  localStorage.setItem(TRY, String(Date.now()));
-  try { await shareAll(); } catch { /* тихо: повторим через 30 минут */ }
+  if (!logged()) return;
+  for (const [k, [, fn]] of Object.entries(KINDS)) {
+    if (Date.now() - (+localStorage.getItem(LAST(k)) || 0) < 12 * 3600e3) continue;
+    if (Date.now() - (+localStorage.getItem(TRY(k)) || 0) < 30 * 60e3) continue;
+    localStorage.setItem(TRY(k), String(Date.now()));
+    try { await fn(); } catch { /* тихо: источник на этом устройстве закрыт, повторим через 30 минут */ }
+  }
 }
 setTimeout(auto, 30000);
 setInterval(auto, 30 * 60e3);
 
-function lastLine() { return Object.keys(SETS).map((k) => `${SETS[k].name}: ${fmt(localStorage.getItem(LAST + k))}`).join('; '); }
 function mount() {
-  const w = $('cfgData') || document.querySelector('#cfgSheet .panel');
+  const w = $('cfgData');
   if (!w || $('shareBox')) return;
   const b = document.createElement('div');
   b.id = 'shareBox';
-  b.innerHTML = '<h3>Копия рынков для других устройств</h3><p class="hint">Если на этом устройстве открываются Мосбиржа или OKX, оно само отправляет акции, фонды и крипту в вашу таблицу (раз в 3–6 часов, пока приложение открыто и вы вошли в аккаунт). Остальные устройства читают оттуда, когда прямой доступ закрыт.</p><p class="hint" id="shareLast"></p><button class="btn sm" id="shareGo">Отправить копию сейчас</button><p class="hint" id="shareMsg"></p>';
+  b.innerHTML = `<h3>Копия данных для других устройств</h3><p class="hint">Если на этом устройстве открываются Мосбиржа и OKX (например, с VPN), оно само отправляет копию в вашу Google Таблицу, пока приложение открыто: не чаще раза в 12 часов. Другие устройства, где источники закрыты, читают копию оттуда. Нужен вход в аккаунт с облаком.</p>${Object.entries(KINDS).map(([k, [n]]) => `<p class="hint">${n}: последняя отправка <b id="shL_${k}">${fmt(localStorage.getItem(LAST(k)))}</b></p>`).join('')}<button class="btn sm" id="shareGo">Отправить копии сейчас</button><p class="hint" id="shareMsg"></p>`;
   w.appendChild(b);
-  b.querySelector('#shareLast').textContent = lastLine();
   $('shareGo').onclick = async () => {
     const m = $('shareMsg');
     if (!logged()) { m.textContent = 'Сначала войдите в аккаунт с облаком (значок профиля).'; return; }
     $('shareGo').disabled = true;
-    const res = await shareAll((t) => { m.textContent = t; }, true);
-    m.textContent = res.map(([k, ok, r]) => (ok ? `${SETS[k].name}: отправлено ${r.tickers} шт.` : `${SETS[k].name}: не получилось (${r})`)).join('. ');
-    $('shareLast').textContent = lastLine();
+    const res = [];
+    for (const [k, [n, fn]] of Object.entries(KINDS)) {
+      try { const r = await fn((t) => { m.textContent = n + ': ' + t; }); res.push(`${n}: готово, ${r.tickers} шт.`); $('shL_' + k).textContent = fmt(localStorage.getItem(LAST(k))); } catch (e) { res.push(`${n}: не получилось (${e.message})`); }
+    }
+    m.textContent = res.join(' · ');
     $('shareGo').disabled = false;
   };
 }
