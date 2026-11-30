@@ -1,18 +1,23 @@
-// InvestGlass: хранение данных пользователей, курсов валют, копий рынков и новостей в Google Таблице.
+// InvestGlass: данные пользователей, курсы валют, копии рынков (акции, фонды, крипта) и новости в Google Таблице.
 // Вставьте этот код в Расширения -> Apps Script (в самой таблице) и опубликуйте как веб-приложение.
 // Подробная инструкция: sheets/README.md
 var MAX_PART = 40000;
 var FX_CODES = ['USD', 'EUR', 'CNY'];
 var FX_SHEET = 'Курсы';
-var COPY = { stocks: ['Акции', 'Акции список'], crypto: ['Крипта', 'Крипта список'] };
-var CP_HEAD = ['Тикер', 'ТФ', 'Обновлено', 'Свечи JSON: [время, откр, макс, мин, закр, объём]'];
-var CPL_HEAD = ['Тикер', 'Название', 'Уровень', 'Цена', 'Оборот', 'Изм. за день %', 'Обновлено', 'Площадка'];
+var DATA_KINDS = { stocks: ['Акции', 'Акции список'], funds: ['Фонды', 'Фонды список'], crypto: ['Крипта', 'Крипта список'] };
+var DATA_HEAD = ['Тикер', 'ТФ', 'Обновлено', 'Свечи JSON: [время, откр, макс, мин, закр, объём]'];
+var LIST_HEAD = ['Тикер', 'Название', 'Уровень', 'Цена', 'Оборот', 'Изм. за день %', 'Обновлено', 'Площадка'];
+var DATA_TFS = ['1d', '4h', '1h'];
 
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 
 function doGet(e) {
   var p = (e && e.parameter) || {};
-  if (p.a === 'pub') return json_(p.k === 'stocks' || p.k === 'crypto' ? copyRead_(p.k) : p.k === 'news' ? newsRead_() : pubGet_());
+  if (p.a === 'pub') {
+    if (p.k === 'news') return json_(newsRead_());
+    if (DATA_KINDS[p.k]) return json_(dataRead_(p.k));
+    return json_(pubGet_());
+  }
   return ContentService.createTextOutput('InvestGlass sync работает');
 }
 
@@ -20,7 +25,7 @@ function doPost(e) {
   var out;
   try {
     var q = JSON.parse(e.postData.contents);
-    out = q.a === 'pubrefresh' ? refreshFx_(false) : q.a === 'stocksput' ? copyPut_(q) : handle(q);
+    out = q.a === 'pubrefresh' ? refreshFx_(false) : q.a === 'dataput' ? dataPut_(q) : q.a === 'stocksput' ? dataPut_(Object.assign(q, { k: 'stocks' })) : handle(q);
   } catch (err) { out = { ok: false, err: 'server: ' + err }; }
   return json_(out);
 }
@@ -63,22 +68,22 @@ function authUser_(q) {
   return false;
 }
 
-// ---------- Копии рынков: их присылает устройство, у которого источники открываются ----------
-// stocks: акции, фонды и IMOEX Мосбиржи. crypto: топ-100 OKX. Лист «... список» с ценами и лист со свечами (JSON в ячейке).
+// ---------- Копия рынка (акции, фонды, крипта): её присылает устройство, у которого всё открывается ----------
+// Листы «<Рынок> список» (тикер, название, цена) и «<Рынок>» (по строке на тикер и таймфрейм, свечи в JSON).
 
-function copyRead_(kind) {
-  var names = COPY[kind], L = plainSheet_(names[1], CPL_HEAD), S = plainSheet_(names[0], CP_HEAD);
+function dataRead_(kind) {
+  var names = DATA_KINDS[kind], L = plainSheet_(names[1], LIST_HEAD), S = plainSheet_(names[0], DATA_HEAD);
   var lv = L.getDataRange().getValues(), sv = S.getDataRange().getValues(), list = [], candles = {}, upd = '', i;
   for (i = 1; i < lv.length; i++) {
     if (!lv[i][0]) continue;
-    list.push({ id: String(lv[i][0]), name: String(lv[i][1]), board: String(lv[i][7] || (kind === 'stocks' ? 'TQBR' : '')), level: Number(lv[i][2]) || null, price: Number(lv[i][3]), vol: Number(lv[i][4]) || 0, chg24: Number(lv[i][5]) || 0 });
+    list.push({ id: String(lv[i][0]), name: String(lv[i][1]), board: String(lv[i][7] || 'TQBR'), level: Number(lv[i][2]) || null, price: Number(lv[i][3]), vol: Number(lv[i][4]) || 0, chg24: Number(lv[i][5]) || 0 });
     if (String(lv[i][6]) > upd) upd = String(lv[i][6]);
   }
   for (i = 1; i < sv.length; i++) {
     if (!sv[i][0] || !sv[i][3]) continue;
     try { var a = JSON.parse(String(sv[i][3])); if (a && a.length) candles[sv[i][0] + '|' + sv[i][1]] = a; } catch (e) { /* битая строка пропускается */ }
   }
-  return { ok: true, updated: upd, list: list, candles: candles };
+  return { ok: true, kind: kind, updated: upd, list: list, candles: candles };
 }
 
 function packCandles_(arr) {
@@ -88,41 +93,46 @@ function packCandles_(arr) {
   return s;
 }
 
-function copyPut_(q) {
+function dataPut_(q) {
+  var kind = String(q.k || ''), names = DATA_KINDS[kind];
+  if (!names) return { ok: false, err: 'bad' };
   if (!authUser_(q)) return { ok: false, err: 'auth' };
-  var kind = q.kind === 'crypto' ? 'crypto' : 'stocks', d = q.d || {}, list = d.list, cs = d.candles;
-  if (!list || !cs || list.length < 5 || list.length > 160) return { ok: false, err: 'bad' };
+  var d = q.d || {}, list = d.list, cs = d.candles;
+  if (!list || !cs || list.length < 5 || list.length > 150) return { ok: false, err: 'bad' };
+  var cache = CacheService.getScriptCache(), rk = 'put:' + String(q.n).toLowerCase() + ':' + kind;
+  if (cache.get(rk)) return { ok: false, err: 'rate' };
   var lock = LockService.getDocumentLock();
   lock.waitLock(20000);
   try {
-    var old = copyRead_(kind), chk = 0, bad = 0;
+    var old = dataRead_(kind), chk = 0, bad = 0;
     list.forEach(function (s) {
-      var o = old.candles[s.id + '|1d'], nw = cs[s.id] && cs[s.id]['1d'];
+      var tf = cs[s.id] && (cs[s.id]['1d'] ? '1d' : cs[s.id]['4h'] ? '4h' : '');
+      var o = tf && old.candles[s.id + '|' + tf], nw = tf && cs[s.id][tf];
       if (o && o.length && nw && nw.length) { chk++; var r = nw[nw.length - 1][4] / o[o.length - 1][4]; if (!(r > 0.6 && r < 1.6)) bad++; }
     });
     if (chk >= 5 && bad > chk / 3) return { ok: false, err: 'sanity' };
     var rows = [], now = new Date().toISOString();
     Object.keys(cs).forEach(function (id) {
-      ['1d', '4h', '1h'].forEach(function (tf) {
+      DATA_TFS.forEach(function (tf) {
         if (cs[id][tf] && cs[id][tf].length > 10) rows.push([id, tf, now, packCandles_(cs[id][tf])]);
       });
     });
     if (rows.length < 5) return { ok: false, err: 'bad' };
-    var names = COPY[kind], L = plainSheet_(names[1], CPL_HEAD), S = plainSheet_(names[0], CP_HEAD);
+    var L = plainSheet_(names[1], LIST_HEAD), S = plainSheet_(names[0], DATA_HEAD);
     var lrows = list.map(function (s) { return [s.id, s.name, s.level || '', s.price, s.vol, s.chg24, now, s.board || '']; });
-    L.getRange(1, 1, 1, 8).setValues([CPL_HEAD]);
     L.getRange(2, 1, Math.max(L.getMaxRows() - 1, 1), 8).clearContent();
     L.getRange(2, 1, lrows.length, 8).setValues(lrows);
     S.getRange(1, 1, 1, 9).clearContent();
-    S.getRange(1, 1, 1, 4).setValues([CP_HEAD]);
+    S.getRange(1, 1, 1, 4).setValues([DATA_HEAD]);
     S.getRange(2, 1, Math.max(S.getMaxRows() - 1, 1), 9).clearContent();
     S.getRange(2, 1, rows.length, 4).setNumberFormat('@');
     S.getRange(2, 1, rows.length, 4).setValues(rows);
+    cache.put(rk, '1', 120);
     return { ok: true, updated: now, tickers: list.length, rows: rows.length };
   } finally { lock.releaseLock(); }
 }
 
-// ---------- Новости: заголовки из открытых RSS-лент. Читаются на серверах Google, кэш 20 минут ----------
+// ---------- Новости: заголовки из открытых RSS-лент, читаются на серверах Google, кэш 20 минут ----------
 var NEWS_FEEDS = [
   ['РБК', 'https://rssexport.rbc.ru/rbcnews/news/30/full.rss', 'ru'],
   ['Коммерсантъ', 'https://www.kommersant.ru/RSS/section-economics.xml', 'ru'],
@@ -319,7 +329,6 @@ function refreshFx_(trigger) {
   } finally { lock.releaseLock(); }
 }
 
-// Запускается по расписанию раз в сутки.
 function dailyFx() { return refreshFx_(true); }
 
 // Запустите один раз вручную: создаёт ежедневный триггер и сразу обновляет курсы.
