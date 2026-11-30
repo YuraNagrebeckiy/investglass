@@ -28,12 +28,15 @@ const r8 = (x) => +Number(x).toPrecision(8);
 const pack = (rows) => rows.map(([t, o, h, l, c, v]) => [t, r8(o), r8(h), r8(l), r8(c), Math.round(+v || 0)]);
 
 async function build(kind, list, jobs, load, gap) {
-  const candles = {};
+  const candles = {}, errs = [];
   await pool(jobs, 4, gap, async ([id, tf, n]) => {
-    try { const c = await load(id, tf, n); if (c.length > 10) candles[id + '|' + tf] = pack(c.slice(-n)); } catch { /* пропуск бумаги */ }
+    try {
+      const c = await load(id, tf, n);
+      if (c.length > 10) candles[id + '|' + tf] = pack(c.slice(-n)); else errs.push(`${id}|${tf}: свечей ${c.length}`);
+    } catch (e) { errs.push(`${id}|${tf}: ${e.message}`); }
   });
   const ok = list.filter((s) => candles[s.id + '|1d'] || candles[s.id + '|4h']);
-  if (ok.length < 8) throw new Error('получено слишком мало бумаг: ' + ok.length);
+  if (ok.length < 8) throw new Error(`получено слишком мало бумаг: ${ok.length} из ${list.length}` + (errs.length ? '; ошибки: ' + errs.slice(0, 3).join(' | ') : ''));
   const keep = new Set(ok.map((s) => s.id)), out = {};
   for (const [k, v] of Object.entries(candles)) if (keep.has(k.split('|')[0]) || k.startsWith('IMOEX|')) out[k] = v;
   await mkdir('data', { recursive: true });
@@ -78,46 +81,37 @@ async function cryptoStep() {
 }
 
 // ---------- Мосбиржа: акции и фонды ----------
+// С 22 июня 2026 паи торгуются на том же режиме TQBR, что и акции. Фонды отличает код вида инструмента INSTRID, он начинается с IF:
+// IFTF и IFAY это биржевые фонды (БПИФ, ETF), IFA1 это паи закрытых и интервальных фондов с малым оборотом, их не берём.
 const ts = (s) => Math.floor(Date.parse(s.replace(' ', 'T') + '+03:00') / 1000);
-const MM_RE = /(ликвидн|денежн|рынок денег|money|краткосроч|ультракорот)/i;
+const MM_RE = /(ликвидн|денежн|рынок денег|накопительн\S* в руб|money|краткосроч|ультракорот)/i;
+const isFundRow = (s) => /^IF/.test(s.INSTRID || '') && s.INSTRID !== 'IFA1';
+const isShareRow = (s) => !/^IF/.test(s.INSTRID || '');
 const cand = async (base, id, interval, days) => {
   const from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
   const js = await j(`${ISS}/engines/${base}/securities/${id}/candles.json?iss.meta=off&interval=${interval}&from=${from}`);
   return tbl(js, 'candles').map((r) => [ts(r.begin), r.open, r.high, r.low, r.close, r.volume]);
 };
-async function stocksStep() {
-  const js = await j(`${ISS}/engines/stock/markets/shares/boards/TQBR/securities.json?iss.meta=off&iss.only=securities,marketdata`);
+async function tqbrRows() {
+  const js = await j(`${ISS}/engines/stock/markets/shares/boards/TQBR/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,SECNAME,INSTRID,LISTLEVEL,PREVPRICE&marketdata.columns=SECID,LAST,VALTODAY,LASTCHANGEPRC`);
   const md = Object.fromEntries(tbl(js, 'marketdata').map((x) => [x.SECID, x]));
-  const list = tbl(js, 'securities').filter((s) => [1, 2].includes(s.LISTLEVEL))
-    .map((s) => { const m = md[s.SECID] || {}; return { id: s.SECID, name: s.SHORTNAME || s.SECID, board: 'TQBR', level: s.LISTLEVEL, price: m.LAST || s.PREVPRICE, vol: m.VALTODAY || 0, chg24: m.LASTCHANGEPRC ?? 0 }; })
+  return tbl(js, 'securities').map((s) => { const m = md[s.SECID] || {}; return { ...s, price: m.LAST || s.PREVPRICE, vol: m.VALTODAY || 0, chg: m.LASTCHANGEPRC ?? 0 }; });
+}
+async function stocksStep() {
+  const list = (await tqbrRows()).filter((s) => isShareRow(s) && [1, 2].includes(s.LISTLEVEL))
+    .map((s) => ({ id: s.SECID, name: s.SHORTNAME || s.SECID, board: 'TQBR', level: s.LISTLEVEL, price: s.price, vol: s.vol, chg24: s.chg }))
     .sort((a, b) => b.vol - a.vol).slice(0, 40);
   const jobs = [...list.map((x) => [x.id, '1d', 260]), ...list.slice(0, 15).map((x) => [x.id, '1h', 200]), ['IMOEX', '1d', 260]];
   const load = (id, tf, n) => (id === 'IMOEX' ? cand('stock/markets/index/boards/SNDX', id, 24, 420) : cand('stock/markets/shares/boards/TQBR', id, tf === '1h' ? 60 : 24, tf === '1h' ? 30 : 420)).then((c) => c.slice(-n));
   return await build('stocks', list, jobs, load, 120);
 }
 async function fundsStep() {
-  const all = [], seen = new Set();
-  for (const board of ['TQTF', 'TQIF']) {
-    for (let start = 0; start < 3000;) {
-      const js = await j(`${ISS}/engines/stock/markets/shares/boards/${board}/securities.json?iss.meta=off&iss.only=securities,marketdata&start=${start}`);
-      const sec = tbl(js, 'securities');
-      if (!sec.length) break;
-      const md = Object.fromEntries(tbl(js, 'marketdata').map((x) => [x.SECID, x]));
-      let fresh = 0;
-      for (const s of sec) {
-        if (seen.has(s.SECID)) continue;
-        seen.add(s.SECID); fresh++;
-        const m = md[s.SECID] || {};
-        all.push({ id: s.SECID, name: s.SHORTNAME || s.SECID, board, level: null, price: m.LAST || s.PREVPRICE, vol: m.VALTODAY || 0, chg24: m.LASTCHANGEPRC ?? 0 });
-      }
-      if (!fresh) break;
-      start += sec.length;
-    }
-  }
-  const list = all.filter((x) => x.price > 0 && !MM_RE.test(x.name)).sort((a, b) => b.vol - a.vol).slice(0, 30);
-  const board = Object.fromEntries(list.map((x) => [x.id, x.board]));
+  const rows = await tqbrRows(), all = rows.filter(isFundRow);
+  const list = all.map((s) => ({ id: s.SECID, name: (s.SECNAME || s.SHORTNAME || s.SECID).slice(0, 60), board: 'TQBR', level: null, price: s.price, vol: s.vol, chg24: s.chg }))
+    .filter((x) => x.price > 0 && !MM_RE.test(x.name)).sort((a, b) => b.vol - a.vol).slice(0, 30);
+  note(`funds: на TQBR ${all.length} фондов, после фильтра денежного рынка ${list.length}`);
   const jobs = [...list.map((x) => [x.id, '1d', 260]), ...list.slice(0, 10).map((x) => [x.id, '1h', 200])];
-  const load = (id, tf, n) => cand('stock/markets/shares/boards/' + board[id], id, tf === '1h' ? 60 : 24, tf === '1h' ? 30 : 420).then((c) => c.slice(-n));
+  const load = (id, tf, n) => cand('stock/markets/shares/boards/TQBR', id, tf === '1h' ? 60 : 24, tf === '1h' ? 30 : 420).then((c) => c.slice(-n));
   return await build('funds', list, jobs, load, 120);
 }
 

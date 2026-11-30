@@ -22,10 +22,20 @@ export { net };
 // Режим «Фонды»: кнопка в разделе анализа включает его, и stocks() отдаёт фонды вместо акций.
 export const mode = { funds: false };
 export const setMode = (m) => { mode.funds = m === 'funds'; };
-const boardOf = {};
-export const MM_RE = /(ликвидн|денежн|рынок денег|money|краткосроч|ультракорот)/i;
+const fundIds = new Set();
+export const MM_RE = /(ликвидн|денежн|рынок денег|накопительн\S* в руб|money|краткосроч|ультракорот)/i;
 export const isMoneyMarket = (f) => MM_RE.test((f && f.name) || '');
 const viaSheet = (d) => { usedSnapshot.on = true; usedSnapshot.sheet = true; usedSnapshot.updated = d.updated; };
+
+// С 22 июня 2026 паи торгуются на том же режиме TQBR, что и акции. Фонды отличает код вида инструмента INSTRID (начинается с IF).
+// IFTF и IFAY это биржевые фонды (БПИФ, ETF); IFA1 это паи закрытых и интервальных фондов с малым оборотом, их не берём.
+const isFundRow = (s) => /^IF/.test(s.INSTRID || '') && s.INSTRID !== 'IFA1';
+const isShareRow = (s) => !/^IF/.test(s.INSTRID || '');
+async function tqbrRows() {
+  const js = await get(`${ISS}/engines/stock/markets/shares/boards/TQBR/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,SECNAME,INSTRID,LISTLEVEL,PREVPRICE&marketdata.columns=SECID,LAST,VALTODAY,LASTCHANGEPRC`);
+  const md = Object.fromEntries(table(js, 'marketdata').map((x) => [x.SECID, x]));
+  return table(js, 'securities').map((s) => { const m = md[s.SECID] || {}; return { ...s, price: m.LAST || s.PREVPRICE, vol: m.VALTODAY || 0, chg: m.LASTCHANGEPRC ?? 0 }; });
+}
 
 // Недельные свечи из дневных (неделя с понедельника по московскому времени).
 export function weekly(d) {
@@ -39,17 +49,14 @@ export function weekly(d) {
 }
 
 async function fundsAsStocks(opt) {
-  const l = (await funds(opt)).filter((x) => !isMoneyMarket(x)).slice(0, 80);
-  return l;
+  return (await funds(opt)).filter((x) => !isMoneyMarket(x)).slice(0, 80);
 }
 
 export async function stocks(levels = [1, 2], opt = {}) {
   if (mode.funds && !opt.live) return fundsAsStocks(opt);
   try {
-    const js = await get(`${ISS}/engines/stock/markets/shares/boards/TQBR/securities.json?iss.meta=off&iss.only=securities,marketdata`);
-    const md = Object.fromEntries(table(js, 'marketdata').map((x) => [x.SECID, x]));
-    const out = table(js, 'securities').filter((s) => s.LISTLEVEL != null && levels.includes(s.LISTLEVEL))
-      .map((s) => { const m = md[s.SECID] || {}; return { id: s.SECID, name: s.SHORTNAME || s.SECID, board: 'TQBR', level: s.LISTLEVEL, price: m.LAST || s.PREVPRICE, vol: m.VALTODAY || 0, chg24: m.LASTCHANGEPRC ?? 0 }; })
+    const out = (await tqbrRows()).filter((s) => isShareRow(s) && s.LISTLEVEL != null && levels.includes(s.LISTLEVEL))
+      .map((s) => ({ id: s.SECID, name: s.SHORTNAME || s.SECID, board: 'TQBR', level: s.LISTLEVEL, price: s.price, vol: s.vol, chg24: s.chg }))
       .sort((a, b) => b.vol - a.vol);
     if (out.length) return out;
   } catch { /* fallbacks below */ }
@@ -62,42 +69,25 @@ export async function stocks(levels = [1, 2], opt = {}) {
     viaSheet(sh);
     return sh.list.filter((s) => s.level == null || levels.includes(s.level));
   } catch (e) { shErr = e; }
-  throw new Error('Мосбиржа не открывается с этой сети, а сохранённой копии нет. Копия в Google Таблице: ' + (shErr ? shErr.message : 'пуста') + '. Если при открытии iss.moex.com в браузере появляется предупреждение о сертификате, установите сертификаты Минцифры; либо включите VPN.');
+  throw new Error('Мосбиржа не открывается с этой сети, а сохранённой копии нет. Копия: ' + (shErr ? shErr.message : 'пуста') + '. Если при открытии iss.moex.com в браузере появляется предупреждение о сертификате, установите сертификаты Минцифры; либо включите VPN.');
 }
 
 export async function funds(opt = {}) {
-  const out = [], seen = new Set();
-  let any = false;
-  outer: for (const board of ['TQTF', 'TQIF']) {
-    try {
-      for (let start = 0; start < 3000;) {
-        const js = await get(`${ISS}/engines/stock/markets/shares/boards/${board}/securities.json?iss.meta=off&iss.only=securities,marketdata&start=${start}`);
-        any = true;
-        const sec = table(js, 'securities');
-        if (!sec.length) break;
-        const md = Object.fromEntries(table(js, 'marketdata').map((x) => [x.SECID, x]));
-        let fresh = 0;
-        for (const s of sec) {
-          if (seen.has(s.SECID)) continue;
-          seen.add(s.SECID); fresh++;
-          const m = md[s.SECID] || {};
-          out.push({ id: s.SECID, name: s.SHORTNAME || s.SECID, board, level: null, price: m.LAST || s.PREVPRICE, vol: m.VALTODAY || 0, chg24: m.LASTCHANGEPRC ?? 0 });
-        }
-        if (!fresh) break;
-        start += sec.length;
-      }
-    } catch { if (!any) break outer; }
-  }
-  const res = out.filter((x) => x.price > 0).sort((a, b) => b.vol - a.vol);
-  if (res.length) { res.forEach((x) => { boardOf[x.id] = x.board; }); return res; }
+  let res = [];
+  try {
+    res = (await tqbrRows()).filter(isFundRow)
+      .map((s) => ({ id: s.SECID, name: (s.SECNAME || s.SHORTNAME || s.SECID).slice(0, 60), board: 'TQBR', level: null, price: s.price, vol: s.vol, chg24: s.chg }))
+      .filter((x) => x.price > 0).sort((a, b) => b.vol - a.vol);
+  } catch { /* копия ниже */ }
+  if (res.length) { res.forEach((x) => fundIds.add(x.id)); return res; }
   if (opt.live) throw new Error('Мосбиржа недоступна с этого устройства');
   try {
     const sh = await sheetData('funds');
     viaSheet(sh);
-    sh.list.forEach((x) => { boardOf[x.id] = x.board || 'TQTF'; });
+    sh.list.forEach((x) => fundIds.add(x.id));
     return sh.list;
   } catch (e) {
-    throw new Error('Фонды: Мосбиржа не открывается с этой сети. Копия в Google Таблице: ' + e.message);
+    throw new Error('Фонды: Мосбиржа не открывается с этой сети. Копия: ' + e.message);
   }
 }
 
@@ -108,24 +98,25 @@ async function rows(base, id, tf, o) {
 }
 
 export async function candles(id, tf, kind = 'shares/boards/TQBR', opt = {}) {
-  if (kind === 'shares/boards/TQBR' && boardOf[id]) kind = 'shares/boards/' + boardOf[id];
   const base = kind === 'index' ? 'index/boards/SNDX' : kind;
   try {
     return await rows('stock/markets/' + base, id, tf);
   } catch (e) {
     if (opt.live) throw e;
-    const skey = /TQTF|TQIF/.test(kind) ? 'funds' : 'stocks';
-    if (skey === 'stocks' && tf === '1d') {
+    const order = fundIds.has(id) || mode.funds ? ['funds', 'stocks'] : ['stocks', 'funds'];
+    if (order[0] === 'stocks' && tf === '1d') {
       const sn = await snapshot('stocks');
       const a = sn && sn.candles && sn.candles[id];
       if (a && a.length) { usedSnapshot.on = true; return unpack(a); }
     }
-    try {
-      const sh = await sheetData(skey);
-      let a = sh.candles[id + '|' + tf];
-      if (!a && tf === '1w') { const d = sh.candles[id + '|1d']; if (d) a = weekly(d); }
-      if (a && a.length) { viaSheet(sh); return unpack(a); }
-    } catch { /* нет копии */ }
+    for (const skey of order) {
+      try {
+        const sh = await sheetData(skey);
+        let a = sh.candles[id + '|' + tf];
+        if (!a && tf === '1w') { const d = sh.candles[id + '|1d']; if (d) a = weekly(d); }
+        if (a && a.length) { viaSheet(sh); return unpack(a); }
+      } catch { /* нет копии */ }
+    }
     throw e;
   }
 }
