@@ -3,17 +3,36 @@ import { sheetData } from './cloudfx.js';
 
 // Основной адрес и запасной: с мая 2026 у OKX есть отдельный домен openapi.okx.com
 const HOSTS = ['https://openapi.okx.com/api/v5', 'https://www.okx.com/api/v5'];
+// Запасной источник цен: публичное зеркало данных Binance. Оно часто открывается там, где OKX закрыт.
+const BIN = 'https://data-api.binance.vision/api/v3';
 const BAR = { '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1H', '4h': '4H', '1d': '1D', '1w': '1W', '1M': '1M' };
 const STABLE = /^(USDC|DAI|TUSD|FDUSD|USDE|USD1|PYUSD|USDG|EURC|USDT)-/;
-export const state = { sheet: false, updated: '' };
+const BSTABLE = /^(USDC|FDUSD|TUSD|USDP|DAI|EUR|AEUR|USDE|USD1|PYUSD|BUSD|XUSD)$/;
+export const state = { sheet: false, binance: false, updated: '' };
 
 const get = async (p) => {
   const j = await getJson(HOSTS[0] + p, { alts: HOSTS.slice(1).map((h) => h + p), validate: (x) => x && x.code !== undefined });
   if (j.code !== '0') throw new Error('OKX ' + j.msg);
   return j.data;
 };
+const bget = (p, o) => getJson(BIN + p, { validate: (x) => x && typeof x === 'object', ...o });
 const row = (r) => ({ t: Math.floor(+r[0] / 1000), o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] });
 const fromSheet = (c) => c.map((r) => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] }));
+
+async function binTop(n) {
+  const rows = await bget('/ticker/24hr', { timeout: 15000 });
+  if (!Array.isArray(rows)) throw new Error('Binance: неожиданный ответ');
+  const out = rows.filter((x) => x.symbol && x.symbol.endsWith('USDT') && x.symbol.length > 4 && !BSTABLE.test(x.symbol.slice(0, -4)))
+    .map((x) => ({ id: x.symbol.slice(0, -4) + '-USDT', name: x.symbol.slice(0, -4), price: +x.lastPrice, vol: +x.quoteVolume, chg24: +x.priceChangePercent }))
+    .filter((x) => x.price > 0 && x.vol > 0).sort((a, b) => b.vol - a.vol).slice(0, n);
+  if (out.length < 5) throw new Error('Binance: пустой список');
+  return out;
+}
+async function binCandles(id, tf, limit) {
+  const rows = await bget(`/klines?symbol=${id.replace('-', '')}&interval=${tf}&limit=${Math.min(limit, 1000)}`);
+  if (!Array.isArray(rows) || !rows.length) throw new Error('Binance: нет свечей ' + id);
+  return rows.map(row);
+}
 
 export async function topUsdt(n = 100, opt = {}) {
   try {
@@ -23,7 +42,8 @@ export async function topUsdt(n = 100, opt = {}) {
       .sort((a, b) => b.vol - a.vol).slice(0, n);
   } catch (e) {
     if (opt.live) throw e;
-    try { const d = await sheetData('crypto'); state.sheet = true; state.updated = d.updated; return d.list.slice(0, n); } catch (e2) { throw new Error(e.message + '. Копия в таблице: ' + e2.message); }
+    try { const r = await binTop(n); state.binance = true; return r; } catch { /* дальше копия */ }
+    try { const d = await sheetData('crypto'); state.sheet = true; state.updated = d.updated; return d.list.slice(0, n); } catch (e2) { throw new Error(e.message + '. Binance и копия недоступны: ' + e2.message); }
   }
 }
 
@@ -33,6 +53,7 @@ export async function candles(id, tf, limit = 300, opt = {}) {
     return rows.reverse().map(row);
   } catch (e) {
     if (opt.live) throw e;
+    try { const c = await binCandles(id, tf, limit); state.binance = true; return c; } catch { /* дальше копия */ }
     try {
       const d = await sheetData('crypto'), a = d.candles[id + '|' + tf];
       if (a && a.length) { state.sheet = true; state.updated = d.updated; return fromSheet(a); }
