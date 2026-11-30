@@ -2,16 +2,16 @@ import { net, reset, mark } from './data/net.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const HOST = { okx: 'openapi.okx.com', okx2: 'www.okx.com', moex: 'iss.moex.com' };
+const HOST = { okx: 'openapi.okx.com', okx2: 'www.okx.com', moex: 'iss.moex.com', bnb: 'data-api.binance.vision' };
 
 export const TARGETS = [
   { id: 'okx', name: 'OKX (openapi.okx.com)', url: 'https://openapi.okx.com/api/v5/public/time' },
   { id: 'okx2', name: 'OKX (www.okx.com)', url: 'https://www.okx.com/api/v5/public/time' },
-  { id: 'bnb', name: 'Binance (данные)', url: 'https://data-api.binance.vision/api/v3/ping' },
+  { id: 'bnb', name: 'Binance (чтение из приложения)', url: 'https://data-api.binance.vision/api/v3/ping', cors: true },
   { id: 'moex', name: 'Мосбиржа (iss.moex.com)', url: 'https://iss.moex.com/iss/engines.json?iss.meta=off' },
   { id: 'cbr', name: 'Курсы ЦБ', url: 'https://www.cbr-xml-daily.ru/daily_json.js' },
   { id: 'cdn', name: 'Библиотека графиков (jsDelivr)', url: 'https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js', method: 'HEAD' },
-  { id: 'gh', name: 'Страницы приложения', url: 'sw.js' },
+  { id: 'gh', name: 'Страницы приложения (из кэша)', url: 'sw.js' },
   { id: 'sheet', name: 'Google Таблица', url: null },
 ];
 export const results = {};
@@ -29,7 +29,7 @@ export function reachable(kind) {
 async function one(t) {
   const c = new AbortController(), t0 = performance.now(), to = setTimeout(() => c.abort(), 6000);
   try {
-    await fetch(t.url, { mode: 'no-cors', cache: 'no-store', method: t.method || 'GET', signal: c.signal });
+    await fetch(t.url, { mode: t.cors ? 'cors' : 'no-cors', cache: 'no-store', method: t.method || 'GET', signal: c.signal });
     return { ok: true, ms: Math.round(performance.now() - t0) };
   } catch (e) {
     return { ok: false, ms: Math.round(performance.now() - t0), kind: e.name === 'AbortError' ? 'timeout' : 'fail' };
@@ -42,17 +42,22 @@ async function sheetTarget() {
 }
 
 // Чистая функция: из результатов проверки делает список сообщений (ничего не показывает, если всё в порядке).
+// Строка «Страницы приложения» не учитывается: её может отдать служебный кэш приложения, даже когда сети нет.
 export function verdict(r) {
   const msgs = [], ok = (id) => !!(r[id] && r[id].ok), has = (id) => !!r[id];
-  const netOk = ['cbr', 'cdn', 'gh', 'sheet'].some(ok);
-  if (!netOk) return [{ id: 'offline', title: 'Нет связи или она очень слабая.', text: 'Приложение покажет последние сохранённые на устройстве данные и подключится, когда сеть появится.' }];
+  const netOk = ['cbr', 'cdn', 'sheet'].some(ok);
+  if (!netOk) return [{ id: 'offline', title: 'Нет связи или она очень слабая.', text: 'Приложение покажет последние сохранённые данные и подключится, когда сеть появится. Если включён VPN, попробуйте выключить его или сменить сервер: на некоторых сетях он не пропускает трафик.' }];
   if (has('moex') && !ok('moex')) {
     msgs.push(r.moex.kind === 'fail'
-      ? { id: 'moex-cert', title: 'Мосбиржа не открывается с этой сети.', text: 'Чаще всего так бывает, когда на устройстве не установлены сертификаты Минцифры, которые теперь использует биржа, или адрес закрыт провайдером. Акции и фонды пока берутся из копии в таблице.' }
-      : { id: 'moex-slow', title: 'Мосбиржа не отвечает.', text: 'Возможна перегрузка канала или блокировка. Акции и фонды пока берутся из копии в таблице.' });
+      ? { id: 'moex-cert', title: 'Мосбиржа не открывается с этой сети.', text: 'Чаще всего так бывает, когда на устройстве не установлены сертификаты Минцифры, которые теперь использует биржа, или адрес закрыт провайдером. Акции и фонды пока берутся из сохранённой копии.' }
+      : { id: 'moex-slow', title: 'Мосбиржа не отвечает.', text: 'Возможна перегрузка канала или блокировка. Акции и фонды пока берутся из сохранённой копии.' });
   }
-  if (has('okx') && has('okx2') && !ok('okx') && !ok('okx2') && !ok('bnb')) msgs.push({ id: 'crypto', title: 'OKX и Binance напрямую недоступны с этой сети.', text: 'Крипта показывается из копии в таблице. Её обновляет устройство, где всё открывается, например при включённом VPN.' });
-  if (has('sheet') && !ok('sheet')) msgs.push({ id: 'sheet', title: 'Google Таблица не открывается с этой сети.', text: 'Копии рынков и вход в облако сейчас недоступны.' });
+  if (has('okx') && has('okx2') && !ok('okx') && !ok('okx2')) {
+    msgs.push(ok('bnb')
+      ? { id: 'crypto-bnb', title: 'OKX с этой сети недоступен.', text: 'Крипта берётся с Binance: цены близки к OKX, но не совпадают.' }
+      : { id: 'crypto', title: 'OKX и Binance напрямую недоступны с этой сети.', text: 'Крипта показывается из сохранённой копии. Её обновляет задание GitHub (раз в 3 часа) и устройства, где всё открывается.' });
+  }
+  if (has('sheet') && !ok('sheet')) msgs.push({ id: 'sheet', title: 'Google Таблица не открывается с этой сети.', text: 'Вход в облако и копии из таблицы недоступны. Копии рынков берутся из репозитория.' });
   return msgs;
 }
 
@@ -145,7 +150,7 @@ export function openWizard(p = platform()) {
     await probe();
     const ok = results.moex && results.moex.ok;
     r.hidden = false;
-    r.textContent = ok ? 'Готово: Мосбиржа открывается. Откройте «Анализ» и нажмите «Проанализировать всё».' : 'Пока не открывается. Проверьте, что включили доверие корневому сертификату (последний шаг для iPhone), полностью закройте и снова откройте приложение. Если не помогло, адрес может быть закрыт провайдером: акции будут браться из копии в таблице.';
+    r.textContent = ok ? 'Готово: Мосбиржа открывается. Откройте «Анализ» и нажмите «Проанализировать всё».' : 'Пока не открывается. Проверьте, что включили доверие корневому сертификату (последний шаг для iPhone), полностью закройте и снова откройте приложение. Если не помогло, адрес может быть закрыт провайдером: акции будут браться из сохранённой копии.';
     b.disabled = false; b.textContent = 'Проверить ещё раз';
   };
 }
@@ -181,7 +186,7 @@ function fillPanel() {
   const p = $('netSheet'), sh = window.IGShare;
   const rows = TARGETS.filter((t) => results[t.id]).map((t) => { const r = results[t.id]; return `<tr><td>${esc(t.name)}</td><td>${r.ok ? '<span class="good">открывается</span> · ' + r.ms + ' мс' : '<span class="bad">' + (r.kind === 'timeout' ? 'нет ответа 6 с' : 'отказ ' + r.ms + ' мс') + '</span>'}</td></tr>`; }).join('');
   const share = sh ? `<h3>Копия рынков для других устройств</h3><p class="hint">Если на этом устройстве всё открывается (например, с VPN), отправьте копию в таблицу: остальные устройства будут брать данные оттуда. Нужен вход в аккаунт с облаком.</p>${Object.entries(sh.KINDS).map(([k, n]) => `<div class="chip"><span>${esc(n)}<small>${esc(sh.last(k))}</small></span><button class="mini" data-share="${k}">Отправить</button></div>`).join('')}<p class="hint" id="shMsg"></p>` : '';
-  p.innerHTML = `<div class="panel" style="max-width:620px"><div class="sh-head"><h2>Проверка связи</h2><button class="mini" id="nsX">Закрыть</button></div><p class="hint">${when ? 'Проверено ' + new Date(when).toLocaleTimeString('ru-RU') : 'Проверка ещё не выполнялась'}. Проверяется, открываются ли источники с этой сети. «Отказ» за доли секунды обычно значит блокировку или ошибку сертификата, «нет ответа» перегрузку канала.</p><div class="scroll"><table>${rows}</table></div><div class="row"><button class="btn sm" id="nsAgain">Проверить снова</button><button class="btn sm ghost" id="nsCopy">Скопировать отчёт</button><button class="btn sm ghost" id="nsCert">Сертификаты Мосбиржи</button></div>${share}</div>`;
+  p.innerHTML = `<div class="panel" style="max-width:620px"><div class="sh-head"><h2>Проверка связи</h2><button class="mini" id="nsX">Закрыть</button></div><p class="hint">${when ? 'Проверено ' + new Date(when).toLocaleTimeString('ru-RU') : 'Проверка ещё не выполнялась'}. Проверяется, открываются ли источники с этой сети. «Отказ» за доли секунды обычно значит блокировку или ошибку сертификата, «нет ответа» перегрузку канала. Строка про страницы приложения может показывать кэш и не говорит о наличии сети.</p><div class="scroll"><table>${rows}</table></div><div class="row"><button class="btn sm" id="nsAgain">Проверить снова</button><button class="btn sm ghost" id="nsCopy">Скопировать отчёт</button><button class="btn sm ghost" id="nsCert">Сертификаты Мосбиржи</button></div>${share}</div>`;
   p.querySelector('#nsX').onclick = () => { p.hidden = true; };
   p.querySelector('#nsCert').onclick = () => { p.hidden = true; openWizard(); };
   p.querySelector('#nsAgain').onclick = () => { p.querySelector('#nsAgain').textContent = 'Проверяю…'; probe(); };
