@@ -76,9 +76,81 @@ export function probe() {
   return running;
 }
 
-const STEPS = '<p><b>iPhone и iPad:</b> 1) откройте в Safari официальную страницу сертификатов и скачайте профиль; 2) «Настройки» → «Профиль загружен» → «Установить»; 3) «Настройки» → «Основные» → «Об этом устройстве» → «Доверие сертификатам» и включите переключатель (без этого шага не заработает); 4) закройте и снова откройте приложение.</p><p><b>Android, Windows, macOS:</b> шаги для вашей системы есть на странице биржи.</p><p class="hint">Автоматически установить сертификат из приложения нельзя: браузеры запрещают это намеренно, иначе любой сайт мог бы подменить защиту соединения. Скачивайте сертификаты только с официальных страниц. Установка корневого сертификата означает, что вы доверяете этому центру: решение за вами. Если не хотите, акции возьмутся из копии в таблице.</p>';
-let dismissed = '';
+// ---------- Мастер установки сертификатов Минцифры ----------
+// Файлы лежат на официальном статическом сервере Госуслуг (gu-st.ru), приложение их не хранит и не изменяет.
+export const CERT = {
+  root: { name: 'Корневой сертификат', url: 'https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt' },
+  sub: { name: 'Выпускающий сертификат', url: 'https://gu-st.ru/content/lending/russian_trusted_sub_ca_pem.crt' },
+  page: 'https://www.gosuslugi.ru/crt',
+  moex: 'https://www.moex.com/kak-sohranit-dostup-k-servisam-birzhi',
+};
 
+export function platform(ua = navigator.userAgent, pf = navigator.platform, touch = navigator.maxTouchPoints) {
+  if (/iPhone|iPad|iPod/.test(ua) || (/Mac/.test(pf) && touch > 1)) return 'ios';
+  if (/Android/.test(ua)) return 'android';
+  if (/Windows/.test(ua)) return 'windows';
+  if (/Mac/.test(ua) || /Mac/.test(pf)) return 'mac';
+  return 'other';
+}
+
+const PNAME = { ios: 'iPhone или iPad', android: 'Android', windows: 'Windows', mac: 'macOS', other: 'ваша система' };
+export function wizardSteps(p) {
+  const dl = (k, t, x) => ({ t, x, dl: k });
+  if (p === 'ios') return [
+    dl('root', 'Скачайте корневой сертификат', 'Нажмите кнопку. Safari спросит, разрешить ли загрузку профиля: нажмите «Разрешить».'),
+    { t: 'Установите его в настройках', x: 'Откройте «Настройки»: вверху появится строка «Профиль загружен». Нажмите её, затем «Установить», введите код-пароль, снова «Установить» и «Готово». Делайте это сразу: если подождать, профиль удалится сам.' },
+    dl('sub', 'Скачайте выпускающий сертификат', 'Так же нажмите «Разрешить» и сразу установите его в «Настройках» (строка «Профиль загружен»).'),
+    { t: 'Включите доверие', x: '«Настройки» → «Основные» → «Об этом устройстве» → в самом низу «Доверие сертификатам». Включите переключатель у Russian Trusted Root CA и нажмите «Дальше». Без этого шага ничего не заработает.' },
+  ];
+  if (p === 'android') return [
+    dl('root', 'Скачайте корневой сертификат', 'Нажмите кнопку, файл сохранится в «Загрузки».'),
+    { t: 'Установите его', x: '«Настройки» → «Безопасность» (или «Защита и конфиденциальность») → «Шифрование и учётные данные» → «Установка сертификатов» → «Сертификат ЦА» → выберите файл из «Загрузки» и подтвердите. Названия пунктов зависят от модели.' },
+    dl('sub', 'Скачайте выпускающий сертификат', 'Так же сохраните файл.'),
+    { t: 'Установите и его', x: 'Повторите тот же путь в настройках и выберите второй файл.' },
+  ];
+  if (p === 'windows') return [
+    dl('root', 'Скачайте корневой сертификат', 'Нажмите кнопку, файл сохранится в «Загрузки».'),
+    { t: 'Установите его', x: 'Откройте файл двойным щелчком → «Установить сертификат» → «Текущий пользователь» → «Поместить все сертификаты в следующее хранилище» → «Обзор» → «Доверенные корневые центры сертификации» → «Далее» → «Готово».' },
+    dl('sub', 'Скачайте выпускающий сертификат', 'Так же сохраните файл.'),
+    { t: 'Установите и его', x: 'Те же шаги, но в «Обзор» выберите «Промежуточные центры сертификации». Затем полностью закройте браузер и откройте снова. Firefox хранит сертификаты отдельно: «Настройки» → «Приватность и защита» → «Сертификаты» → «Просмотр сертификатов» → «Центры сертификации» → «Импортировать».' },
+  ];
+  if (p === 'mac') return [
+    dl('root', 'Скачайте корневой сертификат', 'Нажмите кнопку, файл сохранится в «Загрузки».'),
+    { t: 'Установите его', x: 'Двойной щелчок по файлу откроет «Связку ключей»: добавьте сертификат, найдите его в списке, откройте двойным щелчком, раскройте «Доверие» и выберите «Всегда доверять». Подтвердите паролем.' },
+    dl('sub', 'Скачайте выпускающий сертификат', 'Так же сохраните файл.'),
+    { t: 'Установите и его', x: 'Повторите те же шаги для второго файла и перезапустите браузер.' },
+  ];
+  return [{ t: 'Откройте официальную инструкцию', x: 'Для вашей системы шаги подробно описаны на странице Госуслуг и на странице биржи (ссылки ниже).' }];
+}
+
+function wizardHtml(p, res) {
+  const steps = wizardSteps(p);
+  const isIos = p === 'ios';
+  return `<div class="panel" style="max-width:640px"><div class="sh-head"><h2>Сертификаты для Мосбиржи</h2><button class="mini" id="cwX">Закрыть</button></div>
+  <p class="hint">Система: ${esc(PNAME[p])}. Нужно один раз скачать два файла с официального сервера Госуслуг и включить им доверие. Автоматически сайт это сделать не может, поэтому шагов несколько. Установка корневого сертификата означает, что вы доверяете этому центру, решение за вами.</p>
+  ${isIos ? '<p class="note">Если приложение открыто с экрана «Домой», скачивание лучше начать в Safari: откройте адрес приложения в Safari и нажмите кнопки там.</p>' : ''}
+  ${steps.map((s, i) => `<div class="card glass" style="padding:14px;margin:10px 0"><h3 style="margin:0 0 6px;text-transform:none;letter-spacing:0;font-size:16px;color:var(--txt)">Шаг ${i + 1}. ${esc(s.t)}</h3><p>${esc(s.x)}</p>${s.dl ? `<a class="btn" href="${CERT[s.dl].url}" target="_blank" rel="noopener" style="display:block;text-align:center;text-decoration:none">Скачать: ${esc(CERT[s.dl].name.toLowerCase())}</a>` : ''}</div>`).join('')}
+  <div class="card glass" style="padding:14px;margin:10px 0"><h3 style="margin:0 0 6px;text-transform:none;letter-spacing:0;font-size:16px;color:var(--txt)">Шаг ${steps.length + 1}. Проверьте</h3><p>Закройте приложение полностью и откройте снова, затем нажмите кнопку.</p><button class="btn" id="cwCheck">Проверить, что Мосбиржа открывается</button><p id="cwRes" class="note" ${res ? '' : 'hidden'}>${esc(res || '')}</p></div>
+  <p class="hint">Если после этого не открывается, установите весь комплект с официальной страницы (там есть и третий сертификат 2024 года): <a href="${CERT.page}" target="_blank" rel="noopener">Госуслуги</a> · <a href="${CERT.moex}" target="_blank" rel="noopener">инструкция биржи</a>. Без установки можно открывать биржу в Яндекс Браузере, но не ярлык на экране «Домой».</p></div>`;
+}
+
+export function openWizard(p = platform()) {
+  let w = $('certSheet');
+  if (!w) { w = document.createElement('div'); w.id = 'certSheet'; w.className = 'sheet'; document.body.appendChild(w); }
+  w.hidden = false; w.innerHTML = wizardHtml(p);
+  w.querySelector('#cwX').onclick = () => { w.hidden = true; };
+  w.querySelector('#cwCheck').onclick = async () => {
+    const b = w.querySelector('#cwCheck'), r = w.querySelector('#cwRes');
+    b.disabled = true; b.textContent = 'Проверяю…';
+    await probe();
+    const ok = results.moex && results.moex.ok;
+    r.hidden = false;
+    r.textContent = ok ? 'Готово: Мосбиржа открывается. Откройте «Анализ» и нажмите «Проанализировать всё».' : 'Пока не открывается. Проверьте, что включили доверие корневому сертификату (последний шаг для iPhone), полностью закройте и снова откройте приложение. Если не помогло, адрес может быть закрыт провайдером: акции будут браться из копии в таблице.';
+    b.disabled = false; b.textContent = 'Проверить ещё раз';
+  };
+}
+
+let dismissed = '';
 function banner(msgs) {
   const old = $('netBanner'); if (old) old.remove();
   const sig = msgs.map((m) => m.id).join(',');
@@ -88,9 +160,10 @@ function banner(msgs) {
   d.id = 'netBanner'; d.className = 'note'; d.setAttribute('data-nogl', '');
   const cert = msgs.some((m) => m.id === 'moex-cert');
   d.innerHTML = msgs.map((m) => `<p><b>${esc(m.title)}</b> ${esc(m.text)}</p>`).join('') +
-    (cert ? '<p><a href="https://www.moex.com/kak-sohranit-dostup-k-servisam-birzhi" target="_blank" rel="noopener">Инструкция биржи</a> · <a href="https://www.gosuslugi.ru/crt" target="_blank" rel="noopener">Сертификаты на Госуслугах</a></p><details><summary>Как установить сертификаты</summary>' + STEPS + '</details>' : '') +
+    (cert ? '<button class="btn" id="nbCert">Установить сертификаты: пошагово</button>' : '') +
     '<div class="row"><button class="btn sm ghost" id="nbAgain">Проверить снова</button><button class="btn sm ghost" id="nbMore">Подробности</button><button class="mini" id="nbHide">Скрыть</button></div>';
   main.prepend(d);
+  if (cert) d.querySelector('#nbCert').onclick = () => openWizard();
   d.querySelector('#nbAgain').onclick = () => { d.querySelector('#nbAgain').textContent = 'Проверяю…'; probe(); };
   d.querySelector('#nbMore').onclick = openPanel;
   d.querySelector('#nbHide').onclick = () => { sessionStorage.setItem('netbn', sig); d.remove(); };
@@ -108,8 +181,9 @@ function fillPanel() {
   const p = $('netSheet'), sh = window.IGShare;
   const rows = TARGETS.filter((t) => results[t.id]).map((t) => { const r = results[t.id]; return `<tr><td>${esc(t.name)}</td><td>${r.ok ? '<span class="good">открывается</span> · ' + r.ms + ' мс' : '<span class="bad">' + (r.kind === 'timeout' ? 'нет ответа 6 с' : 'отказ ' + r.ms + ' мс') + '</span>'}</td></tr>`; }).join('');
   const share = sh ? `<h3>Копия рынков для других устройств</h3><p class="hint">Если на этом устройстве всё открывается (например, с VPN), отправьте копию в таблицу: остальные устройства будут брать данные оттуда. Нужен вход в аккаунт с облаком.</p>${Object.entries(sh.KINDS).map(([k, n]) => `<div class="chip"><span>${esc(n)}<small>${esc(sh.last(k))}</small></span><button class="mini" data-share="${k}">Отправить</button></div>`).join('')}<p class="hint" id="shMsg"></p>` : '';
-  p.innerHTML = `<div class="panel" style="max-width:620px"><div class="sh-head"><h2>Проверка связи</h2><button class="mini" id="nsX">Закрыть</button></div><p class="hint">${when ? 'Проверено ' + new Date(when).toLocaleTimeString('ru-RU') : 'Проверка ещё не выполнялась'}. Проверяется, открываются ли источники с этой сети. «Отказ» за доли секунды обычно значит блокировку или ошибку сертификата, «нет ответа» перегрузку канала.</p><div class="scroll"><table>${rows}</table></div><div class="row"><button class="btn sm" id="nsAgain">Проверить снова</button><button class="btn sm ghost" id="nsCopy">Скопировать отчёт</button></div>${share}</div>`;
+  p.innerHTML = `<div class="panel" style="max-width:620px"><div class="sh-head"><h2>Проверка связи</h2><button class="mini" id="nsX">Закрыть</button></div><p class="hint">${when ? 'Проверено ' + new Date(when).toLocaleTimeString('ru-RU') : 'Проверка ещё не выполнялась'}. Проверяется, открываются ли источники с этой сети. «Отказ» за доли секунды обычно значит блокировку или ошибку сертификата, «нет ответа» перегрузку канала.</p><div class="scroll"><table>${rows}</table></div><div class="row"><button class="btn sm" id="nsAgain">Проверить снова</button><button class="btn sm ghost" id="nsCopy">Скопировать отчёт</button><button class="btn sm ghost" id="nsCert">Сертификаты Мосбиржи</button></div>${share}</div>`;
   p.querySelector('#nsX').onclick = () => { p.hidden = true; };
+  p.querySelector('#nsCert').onclick = () => { p.hidden = true; openWizard(); };
   p.querySelector('#nsAgain').onclick = () => { p.querySelector('#nsAgain').textContent = 'Проверяю…'; probe(); };
   p.querySelector('#nsCopy').onclick = async () => { const t = report(); try { await navigator.clipboard.writeText(t); p.querySelector('#nsCopy').textContent = 'Скопировано'; } catch { prompt('Скопируйте отчёт:', t); } };
   p.querySelectorAll('[data-share]').forEach((b) => { b.onclick = async () => { const m = p.querySelector('#shMsg'); b.disabled = true; try { const r = await sh.shareKind(b.dataset.share, (t) => { m.textContent = t; }); m.textContent = `Готово: ${sh.KINDS[b.dataset.share]}, отправлено ${r.tickers} бумаг.`; fillPanel(); } catch (e) { m.textContent = 'Не получилось: ' + e.message; b.disabled = false; } }; });
@@ -135,4 +209,4 @@ mount();
 setTimeout(() => probe(), 600);
 window.addEventListener('online', () => probe());
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - when > 180000) probe(); });
-window.IGNet = { probe, status, reachable, report, openPanel };
+window.IGNet = { probe, status, reachable, report, openPanel, openWizard };
