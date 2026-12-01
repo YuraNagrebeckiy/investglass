@@ -1,22 +1,26 @@
-// Подключает проверку связи, кнопку «Фонды MOEX» в разделе анализа и пометку об источнике данных.
+// Подключает проверку связи, кнопки «Фонды MOEX» и «Металлы» в разделе анализа, карточку актива, точку входа на графике и пометку об источнике данных.
+import './entrymark.js';
 import './netcheck.js';
+import './desc.js';
 import { setMode, usedSnapshot } from './data/moex.js';
 import * as okx from './data/okx.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (s) => { const d = new Date(s); return Number.isNaN(+d) ? '' : d.toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }); };
 
-function fundsButton() {
+function modeButtons() {
   const m = $('mkt');
-  if (!m || m.querySelector('[data-funds]')) return;
-  const b = document.createElement('button');
-  b.dataset.m = 'stocks'; b.dataset.funds = '1'; b.textContent = 'Фонды MOEX';
-  m.appendChild(b);
+  if (!m || m.querySelector('[data-kind]')) return;
+  for (const [kind, title] of [['funds', 'Фонды MOEX'], ['metals', 'Металлы']]) {
+    const b = document.createElement('button');
+    b.dataset.m = 'stocks'; b.dataset.kind = kind; b.textContent = title;
+    m.appendChild(b);
+  }
   m.addEventListener('click', (e) => {
     const t = e.target.closest && e.target.closest('button');
     if (!t) return;
-    setMode(t.dataset.funds ? 'funds' : 'stocks');
-    const lv = $('lvBox'); if (lv && t.dataset.funds) setTimeout(() => { lv.hidden = true; }, 0);
+    setMode(t.dataset.kind || 'stocks');
+    const lv = $('lvBox'); if (lv && t.dataset.kind) setTimeout(() => { lv.hidden = true; }, 0);
   });
 }
 
@@ -34,5 +38,5 @@ function sourceNote() {
   }).observe(prog, { childList: true, characterData: true, subtree: true });
 }
 
-fundsButton();
+modeButtons();
 sourceNote();
