@@ -19,79 +19,37 @@ const unpack = (a) => a.map((r) => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4
 export const usedSnapshot = { on: false, sheet: false, updated: '' };
 export { net };
 
-// Режимы раздела анализа: stocks (акции), funds (фонды), metals (драгоценные металлы). Кнопки в разделе переключают режим, а stocks() отдаёт нужный список.
-export const mode = { funds: false, metals: false };
-export const setMode = (m) => { mode.funds = m === 'funds'; mode.metals = m === 'metals'; };
+// Режимы раздела анализа: stocks (акции), funds (фонды), metals (металлы). Кнопки добавляет boot.js, stocks() отдаёт список выбранного режима.
+export const mode = { kind: 'stocks', funds: false };
+export const setMode = (m) => { mode.kind = m === 'funds' || m === 'metals' ? m : 'stocks'; mode.funds = mode.kind === 'funds'; };
+// Справочник бумаг, которые приложение уже видело: тикер -> { name, full, isin, ... }. Им пользуется карточка актива (названия и коды).
+export const registry = new Map();
+const reg = (list) => { list.forEach((x) => registry.set(x.id, x)); return list; };
 const fundIds = new Set();
 export const MM_RE = /(ликвидн|денежн|рынок денег|накопительн\S* в руб|money|краткосроч|ультракорот)/i;
-export const METAL_RE = /(золот|серебр|платин|паллад|драгмет|драгоцен|\bgold\b|\bsilver\b)/i;
+export const METAL_RE = /(золот|серебр|платин|палладий|драгоценн)/i;
 export const isMoneyMarket = (f) => MM_RE.test((f && f.name) || '');
 const viaSheet = (d) => { usedSnapshot.on = true; usedSnapshot.sheet = true; usedSnapshot.updated = d.updated; };
 
-// Драгоценные металлы на валютном рынке Мосбиржи: спот с расчётами «завтра» за рубли, цена за 1 грамм.
+// Спотовые драгметаллы на валютном рынке Мосбиржи: цена в рублях за грамм.
 export const METALS = [
-  { id: 'GLDRUB_TOM', name: 'Золото', full: 'GLD/РУБ_TOM, золото за рубли', gram: true },
-  { id: 'SLVRUB_TOM', name: 'Серебро', full: 'SLV/РУБ_TOM, серебро за рубли', gram: true },
-  { id: 'PLTRUB_TOM', name: 'Платина', full: 'PLT/РУБ_TOM, платина за рубли', gram: true },
-  { id: 'PLDRUB_TOM', name: 'Палладий', full: 'PLD/РУБ_TOM, палладий за рубли', gram: true },
+  { id: 'GLDRUB_TOM', name: 'Золото', full: 'Золото, ₽ за грамм (GLD/RUB_TOM)' },
+  { id: 'SLVRUB_TOM', name: 'Серебро', full: 'Серебро, ₽ за грамм (SLV/RUB_TOM)' },
+  { id: 'PLTRUB_TOM', name: 'Платина', full: 'Платина, ₽ за грамм (PLT/RUB_TOM)' },
+  { id: 'PLDRUB_TOM', name: 'Палладий', full: 'Палладий, ₽ за грамм (PLD/RUB_TOM)' },
 ];
 const METAL_BASE = 'currency/markets/selt/boards/CETS';
-const metalOf = (id) => METALS.find((m) => m.id === id);
+const isMetalId = (id) => METALS.some((m) => m.id === id);
+export const kindOf = (id) => (isMetalId(id) ? 'metal' : fundIds.has(id) ? 'fund' : 'stock');
 
-// С 22 июня 2026 паи торгуются на том же режиме TQBR, что и акции. Фонды отличает код вида инструмента INSTRID (начинается с IF):
-// IFTF и IFAY это биржевые фонды (БПИФ, ETF), IFA1 это паи открытых, закрытых и интервальных фондов, у многих малый оборот.
+// С 22 июня 2026 паи торгуются на том же режиме TQBR, что и акции. Фонды отличает код вида инструмента INSTRID (начинается с IF).
+// IFTF и IFAY это биржевые фонды (БПИФ, ETF); IFA1 это паи открытых, закрытых и интервальных фондов, у многих мал оборот, но среди них есть нужные (например ВИМ-Золото).
 const isFundRow = (s) => /^IF/.test(s.INSTRID || '');
 const isShareRow = (s) => !/^IF/.test(s.INSTRID || '');
-const COLS = 'securities.columns=SECID,SHORTNAME,SECNAME,INSTRID,LISTLEVEL,PREVPRICE,ISIN&marketdata.columns=SECID,LAST,VALTODAY,LASTCHANGEPRC';
-const rowOf = (s, m, board) => ({ ...s, board, price: (m && m.LAST) || s.PREVPRICE, vol: (m && m.VALTODAY) || 0, chg: (m && m.LASTCHANGEPRC) ?? 0 });
-const info0 = {};
-let tqbrCache = null;
 async function tqbrRows() {
-  if (tqbrCache && Date.now() - tqbrCache.t < 180000) return tqbrCache.rows;
-  const js = await get(`${ISS}/engines/stock/markets/shares/boards/TQBR/securities.json?iss.meta=off&iss.only=securities,marketdata&${COLS}`);
+  const js = await get(`${ISS}/engines/stock/markets/shares/boards/TQBR/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,SECNAME,ISIN,INSTRID,LISTLEVEL,PREVPRICE&marketdata.columns=SECID,LAST,VALTODAY,LASTCHANGEPRC`);
   const md = Object.fromEntries(table(js, 'marketdata').map((x) => [x.SECID, x]));
-  const rows = table(js, 'securities').map((s) => rowOf(s, md[s.SECID], 'TQBR'));
-  rows.forEach((r) => { info0[r.SECID] = r; });
-  tqbrCache = { t: Date.now(), rows };
-  return rows;
-}
-const stockItem = (s) => ({ id: s.SECID, name: s.SHORTNAME || s.SECID, short: s.SHORTNAME, full: s.SECNAME, isin: s.ISIN, board: s.board, level: s.LISTLEVEL, price: s.price, vol: s.vol, chg24: s.chg });
-const fundItem = (s) => ({ id: s.SECID, name: (s.SECNAME || s.SHORTNAME || s.SECID).slice(0, 60), short: s.SHORTNAME, full: s.SECNAME, isin: s.ISIN, board: s.board, level: null, small: s.INSTRID === 'IFA1', price: s.price, vol: s.vol, chg24: s.chg });
-
-// ---------- Свои бумаги: найти на бирже и добавить в анализ ----------
-const EXTRA_KEY = 'ig_extra';
-export const getExtras = () => { try { return JSON.parse(localStorage.getItem(EXTRA_KEY)) || []; } catch { return []; } };
-export function addExtra(id, board = 'TQBR') {
-  const a = getExtras().filter((x) => x.id !== id);
-  a.push({ id, board });
-  localStorage.setItem(EXTRA_KEY, JSON.stringify(a.slice(-60)));
-}
-export function removeExtra(id) { localStorage.setItem(EXTRA_KEY, JSON.stringify(getExtras().filter((x) => x.id !== id))); }
-export async function searchSec(q) {
-  const js = await get(`${ISS}/securities.json?q=${encodeURIComponent(q)}&iss.meta=off&iss.only=securities&securities.columns=secid,shortname,name,isin,group,primary_boardid,is_traded&limit=20`);
-  return table(js, 'securities').filter((x) => x.is_traded === 1 && /^stock_(shares|ppif|etf|dr)/.test(x.group || '')).map((x) => ({ id: x.secid, short: x.shortname, full: x.name, isin: x.isin, board: x.primary_boardid || 'TQBR', fund: /ppif|etf/.test(x.group) }));
-}
-async function extraRows() {
-  const out = [];
-  for (const e of getExtras()) {
-    try {
-      const js = await get(`${ISS}/engines/stock/markets/shares/boards/${e.board}/securities/${encodeURIComponent(e.id)}.json?iss.meta=off&iss.only=securities,marketdata&${COLS}`);
-      const s = table(js, 'securities')[0], m = table(js, 'marketdata')[0];
-      if (s) { const r = rowOf(s, m, e.board); info0[r.SECID] = r; out.push(r); }
-    } catch { /* бумага недоступна, пропускаем */ }
-  }
-  return out;
-}
-const mergeUniq = (a, b) => { const ids = new Set(a.map((x) => x.id)); return a.concat(b.filter((x) => !ids.has(x.id))); };
-
-// Справка об одной бумаге для карточки: короткое и полное название, код, ISIN.
-export async function info(id) {
-  if (metalOf(id)) { const m = metalOf(id); return { id, short: m.name, full: m.full, isin: '', board: 'CETS', kind: 'metal' }; }
-  let r = info0[id];
-  if (!r) { try { await tqbrRows(); r = info0[id]; } catch { /* нет связи */ } }
-  if (!r) { try { await extraRows(); r = info0[id]; } catch { /* нет связи */ } }
-  if (!r) return null;
-  return { id, short: r.SHORTNAME, full: r.SECNAME, isin: r.ISIN, board: r.board, kind: isFundRow(r) ? 'fund' : 'stock', instr: r.INSTRID, level: r.LISTLEVEL };
+  return table(js, 'securities').map((s) => { const m = md[s.SECID] || {}; return { ...s, price: m.LAST || s.PREVPRICE, vol: m.VALTODAY || 0, chg: m.LASTCHANGEPRC ?? 0 }; });
 }
 
 // Недельные свечи из дневных (неделя с понедельника по московскому времени).
@@ -105,40 +63,23 @@ export function weekly(d) {
   return out;
 }
 
-async function metalsList(opt) {
-  let spot = [];
-  try {
-    const js = await get(`${ISS}/engines/${METAL_BASE}/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,PREVPRICE&marketdata.columns=SECID,LAST,VALTODAY,LASTCHANGEPRC`);
-    const md = Object.fromEntries(table(js, 'marketdata').map((x) => [x.SECID, x]));
-    spot = table(js, 'securities').filter((s) => metalOf(s.SECID)).map((s) => { const m = md[s.SECID] || {}, d = metalOf(s.SECID); return { id: s.SECID, name: d.name + ' (₽ за грамм)', short: d.name, full: d.full, board: 'CETS', level: null, price: m.LAST || s.PREVPRICE, vol: m.VALTODAY || 0, chg24: m.LASTCHANGEPRC ?? 0 }; });
-  } catch { /* спот недоступен */ }
-  let fl = [];
-  try { fl = (await funds(opt)).filter((x) => METAL_RE.test(x.name + ' ' + (x.full || ''))); } catch { /* фонды недоступны */ }
-  const out = spot.concat(fl);
-  if (!out.length) throw new Error('Металлы: Мосбиржа не открывается с этой сети.');
-  return out;
-}
-
-async function fundsAsStocks(opt) {
-  return (await funds(opt)).filter((x) => !isMoneyMarket(x)).slice(0, 150);
-}
-
 export async function stocks(levels = [1, 2], opt = {}) {
-  if (!opt.live && mode.metals) return metalsList(opt);
-  if (!opt.live && mode.funds) return fundsAsStocks(opt);
+  if (!opt.live && mode.kind === 'funds') return (await funds(opt)).filter((x) => !isMoneyMarket(x)).slice(0, 150);
+  if (!opt.live && mode.kind === 'metals') return metals(opt);
   try {
-    const base = (await tqbrRows()).filter((s) => isShareRow(s) && s.LISTLEVEL != null && levels.includes(s.LISTLEVEL)).map(stockItem);
-    const out = (opt.live ? base : mergeUniq(base, (await extraRows()).filter(isShareRow).map(stockItem))).sort((a, b) => b.vol - a.vol);
-    if (out.length) return out;
+    const out = (await tqbrRows()).filter((s) => isShareRow(s) && s.LISTLEVEL != null && levels.includes(s.LISTLEVEL))
+      .map((s) => ({ id: s.SECID, name: s.SHORTNAME || s.SECID, full: s.SECNAME || '', isin: s.ISIN || '', board: 'TQBR', level: s.LISTLEVEL, price: s.price, vol: s.vol, chg24: s.chg }))
+      .sort((a, b) => b.vol - a.vol);
+    if (out.length) return reg(out);
   } catch { /* fallbacks below */ }
   if (opt.live) throw new Error('Мосбиржа недоступна с этого устройства');
   const sn = await snapshot('stocks');
-  if (sn && sn.list && sn.list.length) { usedSnapshot.on = true; return sn.list.filter((s) => s.level == null || levels.includes(s.level)); }
+  if (sn && sn.list && sn.list.length) { usedSnapshot.on = true; return reg(sn.list.filter((s) => s.level == null || levels.includes(s.level))); }
   let shErr = null;
   try {
     const sh = await sheetData('stocks');
     viaSheet(sh);
-    return sh.list.filter((s) => s.level == null || levels.includes(s.level));
+    return reg(sh.list.filter((s) => s.level == null || levels.includes(s.level)));
   } catch (e) { shErr = e; }
   throw new Error('Мосбиржа не открывается с этой сети, а сохранённой копии нет. Копия: ' + (shErr ? shErr.message : 'пуста') + '. Если при открытии iss.moex.com в браузере появляется предупреждение о сертификате, установите сертификаты Минцифры; либо включите VPN.');
 }
@@ -146,20 +87,41 @@ export async function stocks(levels = [1, 2], opt = {}) {
 export async function funds(opt = {}) {
   let res = [];
   try {
-    const base = (await tqbrRows()).filter(isFundRow).map(fundItem).filter((x) => x.price > 0);
-    const more = opt.live ? [] : (await extraRows()).filter(isFundRow).map(fundItem).filter((x) => x.price > 0);
-    res = mergeUniq(base, more).sort((a, b) => b.vol - a.vol);
+    res = (await tqbrRows()).filter(isFundRow)
+      .map((s) => ({ id: s.SECID, name: (s.SECNAME || s.SHORTNAME || s.SECID).slice(0, 60), short: s.SHORTNAME || '', full: s.SECNAME || '', isin: s.ISIN || (/^RU/.test(s.SECID) ? s.SECID : ''), board: 'TQBR', level: null, price: s.price, vol: s.vol, chg24: s.chg, low: s.INSTRID === 'IFA1' }))
+      .filter((x) => x.price > 0).sort((a, b) => b.vol - a.vol);
   } catch { /* копия ниже */ }
-  if (res.length) { res.forEach((x) => fundIds.add(x.id)); return res; }
+  if (res.length) { res.forEach((x) => fundIds.add(x.id)); return reg(res); }
   if (opt.live) throw new Error('Мосбиржа недоступна с этого устройства');
   try {
     const sh = await sheetData('funds');
     viaSheet(sh);
     sh.list.forEach((x) => fundIds.add(x.id));
-    return sh.list;
+    return reg(sh.list);
   } catch (e) {
     throw new Error('Фонды: Мосбиржа не открывается с этой сети. Копия: ' + e.message);
   }
+}
+
+// Металлы: четыре спотовых инструмента и фонды на драгметаллы (золото, серебро и т. д.).
+export async function metals(opt = {}) {
+  const out = [];
+  await Promise.all(METALS.map(async (m) => {
+    try {
+      const c = await rows(METAL_BASE, m.id, '1d');
+      if (c.length > 2) { const l = c.at(-1), p = c.at(-2); out.push({ ...m, board: 'CETS', level: null, price: l.c, vol: 0, chg24: (l.c / p.c - 1) * 100 }); }
+    } catch { /* инструмент не ответил */ }
+  }));
+  let list = METALS.map((m) => out.find((x) => x.id === m.id)).filter(Boolean);
+  if (!list.length) {
+    if (opt.live) throw new Error('Мосбиржа недоступна с этого устройства');
+    try { const sh = await sheetData('metals'); viaSheet(sh); list = sh.list.filter((x) => isMetalId(x.id)); } catch { /* копии нет */ }
+  }
+  let fl = [];
+  try { fl = (await funds(opt)).filter((f) => METAL_RE.test(f.name)); } catch { /* без фондов */ }
+  const all = [...list, ...fl];
+  if (!all.length) throw new Error('Металлы: Мосбиржа не открывается с этой сети, а копии нет');
+  return reg(all);
 }
 
 async function rows(base, id, tf, o) {
@@ -169,15 +131,13 @@ async function rows(base, id, tf, o) {
 }
 
 export async function candles(id, tf, kind = 'shares/boards/TQBR', opt = {}) {
-  let path;
-  if (metalOf(id)) path = METAL_BASE;
-  else if (kind === 'index') path = 'stock/markets/index/boards/SNDX';
-  else { const b = info0[id] && info0[id].board; path = 'stock/markets/' + (kind === 'shares/boards/TQBR' && b && b !== 'TQBR' ? 'shares/boards/' + b : kind); }
+  const base = isMetalId(id) ? METAL_BASE : kind === 'index' ? 'index/boards/SNDX' : kind;
+  const full = isMetalId(id) ? base : 'stock/markets/' + base;
   try {
-    return await rows(path, id, tf);
+    return await rows(full, id, tf);
   } catch (e) {
     if (opt.live) throw e;
-    const order = fundIds.has(id) || mode.funds ? ['funds', 'stocks'] : ['stocks', 'funds'];
+    const order = isMetalId(id) ? ['metals'] : fundIds.has(id) || mode.kind === 'funds' ? ['funds', 'stocks'] : ['stocks', 'funds'];
     if (order[0] === 'stocks' && tf === '1d') {
       const sn = await snapshot('stocks');
       const a = sn && sn.candles && sn.candles[id];
