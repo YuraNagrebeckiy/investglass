@@ -32,6 +32,8 @@ jobs:
       - run: node scripts/fetch_data.mjs
       - run: node scripts/fetch_market.mjs
         continue-on-error: true
+      - run: node scripts/fetch_extra.mjs
+        continue-on-error: true
       - run: node scripts/diag_funds.mjs
         continue-on-error: true
       - run: |
