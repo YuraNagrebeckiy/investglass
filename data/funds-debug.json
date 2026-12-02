@@ -1,10 +1,10 @@
 {
- "updated": "2026-12-01T16:07:23.857Z",
+ "updated": "2026-12-02T15:10:57.544Z",
  "steps": [
   {
    "name": "TQBR classification",
    "status": 200,
-   "rows": 512,
+   "rows": 513,
    "groups": {
     "INSTRID=EQIN|SECTYPE=1|LEVEL=2": {
      "count": 30,
@@ -101,7 +101,7 @@
      ]
     },
     "INSTRID=IFA1|SECTYPE=B|LEVEL=3": {
-     "count": 55,
+     "count": 56,
      "sample": [
       "RU000A0JPZL7 АкБрс-Инв",
       "RU000A0JPZP8 АкБрс-Прсп",
