@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-02T15:10:57.544Z",
+ "updated": "2026-12-03T17:21:08.333Z",
  "steps": [
   {
    "name": "TQBR classification",
@@ -18,7 +18,7 @@
      ]
     },
     "INSTRID=EQIN|SECTYPE=1|LEVEL=3": {
-     "count": 121,
+     "count": 122,
      "sample": [
       "ABRD АбрауДюрсо",
       "AMEZ АшинскийМЗ",
@@ -29,7 +29,7 @@
      ]
     },
     "INSTRID=EQIN|SECTYPE=1|LEVEL=1": {
-     "count": 62,
+     "count": 61,
      "sample": [
       "AFKS Система ао",
       "AFLT Аэрофлот",
