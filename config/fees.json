@@ -194,8 +194,8 @@
     "verify": true,
     "source": "типовая ставка Regular; точное значение даёт приватный API /account/trade-fee"
    },
-   "borrowDailyUSDT": 0.000096,
-   "fundingRate8h": -0.000009006189227,
+   "borrowDailyUSDT": 0.00008784,
+   "fundingRate8h": -0.0000061096205,
    "ratesSource": "okx.com/api/v5/public/interest-rate-loan-quota, funding-rate"
   },
   "binance": {
