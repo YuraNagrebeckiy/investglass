@@ -1,0 +1,66 @@
+// Сканер «Общий анализ»: по выбранному горизонту (краткосрок, среднесрок, долгосрок) оценивает список активов
+// и оставляет только те, где индикаторы на всех таймфреймах горизонта согласны, а прибыль к риску после комиссий достаточна.
+// Модуль не знает о странице и источниках данных: загрузка свечей передаётся снаружи, поэтому его легко проверять.
+import { evaluate, HORIZONS, PRESETS } from './signal.js';
+
+export const HZ = {
+  short: { label: 'Краткосрочно', note: 'внутри дня, свечи 5–30 минут', stopK: 1.5, tpK: 3, main: ['15m', '10m', '30m', '5m'], minRR: 1.5, minTfs: 1 },
+  mid: { label: 'Среднесрочно', note: 'вход на пару дней, свечи 1 час – 1 день', stopK: 2, tpK: 4, main: ['1h', '1d'], minRR: 1.5, minTfs: 2 },
+  long: { label: 'Долгосрочно', note: 'от двух недель, свечи 1 день – 1 месяц', stopK: 3, tpK: 7.5, main: ['1d', '1w'], minRR: 1.8, minTfs: 2 },
+};
+
+export const tfList = (hz) => HORIZONS[hz].map(([tf]) => tf);
+
+// Отношение прибыли к риску после комиссий за вход и выход (ставка за сторону, доля от цены).
+export function netRR(price, atr, stopK, tpK, feeRate) {
+  const fee = 2 * feeRate * price, reward = tpK * atr - fee, risk = stopK * atr + fee;
+  return risk > 0 ? reward / risk : NaN;
+}
+
+export function judge(a, byTf, hz, o = {}) {
+  const cfg = HZ[hz], evalFn = o.evalFn || evaluate, preset = a.market === 'crypto' ? PRESETS.crypto : PRESETS.stocks;
+  const dirs = o.allowShort === false ? ['long'] : ['long', 'short'];
+  for (const dir of dirs) {
+    const ev = evalFn(byTf, dir, hz, preset);
+    if (!ev || ev.overall !== 'green') continue;
+    const used = Object.keys(ev.detail || {});
+    if (used.length < cfg.minTfs) continue;
+    const top = ev.detail[used[used.length - 1]];
+    if (top && top.ema === 'red') continue;
+    const price = Number.isFinite(+a.price) && +a.price > 0 ? +a.price : ev.price, atr = ev.atr;
+    if (!(price > 0) || !(atr > 0)) continue;
+    const rr = netRR(price, atr, cfg.stopK, cfg.tpK, a.fee ?? 0.001);
+    if (!(rr >= cfg.minRR)) continue;
+    const d = dir === 'short' ? -1 : 1;
+    const mainTf = cfg.main.find((t) => byTf[t] && byTf[t].length) || used[0];
+    return {
+      id: a.id, name: a.name, market: a.market, dir, needMargin: dir === 'short' && (a.market === 'stock' || a.market === 'fund' || a.market === 'metal'),
+      price, atr, atrPct: (atr / price) * 100, consensus: ev.consensus, lights: ev.indicators, detail: ev.detail, tfs: used,
+      stop: price - d * cfg.stopK * atr, tp: price + d * cfg.tpK * atr, rr, fee: a.fee ?? 0.001, mainTf, main: byTf[mainTf] || [], byTf, horizon: hz,
+      score: ev.consensus * Math.min(rr, 4),
+    };
+  }
+  return null;
+}
+
+export async function runScan(assets, hz, { load, concurrency = 6, onProgress = () => {}, isCancelled = () => false, evalFn, allowShort = true } = {}) {
+  const out = [], stats = { total: assets.length, done: 0, noData: 0, passed: 0, current: '' };
+  let i = 0;
+  const worker = async () => {
+    while (i < assets.length && !isCancelled()) {
+      const a = assets[i++];
+      stats.current = a.name || a.id;
+      try {
+        const byTf = {};
+        await Promise.all(tfList(hz).map(async (tf) => { try { const c = await load(a, tf); if (Array.isArray(c) && c.length) byTf[tf] = c; } catch { /* таймфрейм недоступен */ } }));
+        if (!Object.keys(byTf).length) stats.noData++;
+        else { const r = judge(a, byTf, hz, { evalFn, allowShort }); if (r) { out.push(r); stats.passed++; } }
+      } catch { stats.noData++; }
+      stats.done++;
+      onProgress({ ...stats });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
+  out.sort((x, y) => y.score - x.score);
+  return { results: out, stats: { ...stats, cancelled: isCancelled() } };
+}
