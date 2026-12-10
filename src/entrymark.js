@@ -14,7 +14,8 @@ function wrap(LW) {
     };
     return chart;
   };
-  return new Proxy(LW, { get: (t, p) => (p === 'createChart' ? create : Reflect.get(t, p)) });
+  // Копия, а не Proxy: у библиотеки свойства только для чтения и неизменяемые, Proxy с другим значением для них запрещён и ломал график.
+  return { ...LW, createChart: create };
 }
 // Библиотека присваивает window.LightweightCharts до того, как заполнит объект, поэтому обёртка создаётся при первом обращении.
 try {
