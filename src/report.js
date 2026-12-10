@@ -1,5 +1,6 @@
 // Кнопка «Собрать отчёт» в настройках: собирает сведения о версии, источниках данных, копиях, хранилище и ошибках
 // в один текст. Значения из хранилища (пароли, токены, заметки) в отчёт не попадают, только имена ключей и размеры.
+// Каждый раздел собирается отдельно: если один упал или завис, остальные всё равно попадают в отчёт.
 import { rsi } from './engine/indicators.js';
 import { riskPlan } from './engine/risk.js';
 import * as signal from './engine/signal.js';
@@ -59,50 +60,73 @@ async function ping(url, ms = 8000) {
   } finally { clearTimeout(tm); }
 }
 
-export async function collect(env = {}) {
+async function step(out, name, fn) {
+  try { await fn(); } catch (e) { out.failures.push(`${name}: ${mask(e && e.message)}`); }
+}
+
+export async function collect(env = {}, progress = () => {}) {
   const w = typeof window !== 'undefined' ? window : {}, nav = typeof navigator !== 'undefined' ? navigator : {};
-  const out = { when: Date.now(), page: String(w.location ? w.location.origin + w.location.pathname : ''), ua: mask(nav.userAgent || ''), lang: nav.language || '', tz: Intl.DateTimeFormat().resolvedOptions().timeZone, online: nav.onLine, conn: nav.connection ? `${nav.connection.effectiveType || ''}` : '', screen: w.screen ? `${w.screen.width}x${w.screen.height}` : '' };
-  out.checks = selfChecks();
-  out.net = { via: netmod.net.via, bad: Object.keys(netmod.net.bad), dead: Object.keys(netmod.net.dead), fails: netmod.net.fails };
-  const proxyCfg = await fetch('config/proxy.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null);
-  const proxy = proxyCfg && /^https:\/\//.test(proxyCfg.url || '') ? proxyCfg.url.replace(/\/+$/, '') : '';
-  out.proxy = proxy ? 'задан' : 'не задан';
+  const out = { when: Date.now(), failures: [], checks: [], sources: [], copies: [], journal: { total: 0, closed: 0, last: [] }, net: { via: '—', bad: [], dead: [], fails: {} }, proxy: 'неизвестно', status: null, storage: null, errors: [] };
+  await step(out, 'сведения о браузере', async () => {
+    Object.assign(out, { page: String(w.location ? w.location.origin + w.location.pathname : ''), ua: mask(nav.userAgent || ''), lang: nav.language || '', tz: Intl.DateTimeFormat().resolvedOptions().timeZone, online: nav.onLine, conn: nav.connection ? `${nav.connection.effectiveType || ''}` : '', screen: w.screen ? `${w.screen.width}x${w.screen.height}` : '' });
+  });
+  await step(out, 'проверка версии кода', async () => { out.checks = selfChecks(); });
+  await step(out, 'состояние сети приложения', async () => { out.net = { via: netmod.net.via, bad: Object.keys(netmod.net.bad), dead: Object.keys(netmod.net.dead), fails: netmod.net.fails }; });
+  await step(out, 'хранилище', async () => { out.storage = env.storage ? storageSummary(env.storage) : null; });
+  await step(out, 'журнал', async () => {
+    const rec = journal.all();
+    out.journal = { total: rec.length, closed: rec.filter((r) => r.status === 'closed').length, last: rec.slice(0, 10).map((r) => { const res = r.status === 'closed' ? journal.resultOf(r) : null; return `${fmtD(r.ts)} ${r.market} ${r.symbol} ${r.dir} вход ${num(r.price)} стоп ${num(r.stop)} тейк ${num(r.tp)} объём ${num(r.qty)} капитал ${num(r.equity, 0)} ${r.status}${res ? ` итог ${num(res.net, 2)} ${res.cur} (${num(res.pctEquity, 2)}% капитала)` : ''}`; }) };
+  });
+  progress('проверяю источники и копии данных…');
   const MOEX = 'https://iss.moex.com/iss/index.json?iss.meta=off';
-  const targets = [
-    ['Мосбиржа напрямую', MOEX], ['OKX openapi', 'https://openapi.okx.com/api/v5/public/time'], ['OKX www', 'https://www.okx.com/api/v5/public/time'],
-    ['Binance зеркало', 'https://data-api.binance.vision/api/v3/ping'], ['ЦБ зеркало', 'https://www.cbr-xml-daily.ru/daily_json.js'],
-  ];
-  if (proxy) targets.push(['Прокси → Мосбиржа', `${proxy}/?url=${encodeURIComponent(MOEX)}`], ['Прокси → OKX', `${proxy}/?url=${encodeURIComponent('https://openapi.okx.com/api/v5/public/time')}`]);
-  out.sources = await Promise.all(targets.map(async ([n, u]) => { const r = await ping(u); return { n, ok: r.ok, status: r.status, ms: r.ms, err: r.err }; }));
-  out.copies = [];
-  for (const k of ['crypto', 'stocks', 'funds', 'metals']) {
-    const r = await ping(`data/market-${k}.json`, 15000);
-    let j = null; try { j = JSON.parse(r.text); } catch { /* not json */ }
-    out.copies.push({ k, ok: r.ok && !!j, updated: j && j.updated, items: j && j.list ? j.list.length : null, candles: j && j.candles ? Object.keys(j.candles).length : null, err: r.err });
-  }
-  const st = await ping('data/market-status.json'); try { out.status = JSON.parse(st.text); } catch { out.status = null; }
-  out.storage = env.storage ? storageSummary(env.storage) : null;
-  const rec = (() => { try { return journal.all(); } catch { return []; } })();
-  out.journal = { total: rec.length, closed: rec.filter((r) => r.status === 'closed').length, last: rec.slice(0, 10).map((r) => { const res = r.status === 'closed' ? journal.resultOf(r) : null; return `${fmtD(r.ts)} ${r.market} ${r.symbol} ${r.dir} вход ${num(r.price)} стоп ${num(r.stop)} тейк ${num(r.tp)} объём ${num(r.qty)} капитал ${num(r.equity, 0)} ${r.status}${res ? ` итог ${num(res.net, 2)} ${res.cur} (${num(res.pctEquity, 2)}% капитала)` : ''}`; }) };
+  const OKXT = 'https://openapi.okx.com/api/v5/public/time';
+  const run = Promise.all([
+    step(out, 'источники', async () => {
+      const proxyCfg = await fetch('config/proxy.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null);
+      const proxy = proxyCfg && /^https:\/\//.test(proxyCfg.url || '') ? proxyCfg.url.replace(/\/+$/, '') : '';
+      out.proxy = proxy ? 'задан' : 'не задан';
+      const targets = [['Мосбиржа напрямую', MOEX], ['OKX openapi', OKXT], ['OKX www', 'https://www.okx.com/api/v5/public/time'], ['Binance зеркало', 'https://data-api.binance.vision/api/v3/ping'], ['ЦБ зеркало', 'https://www.cbr-xml-daily.ru/daily_json.js']];
+      if (proxy) targets.push(['Прокси → Мосбиржа', `${proxy}/?url=${encodeURIComponent(MOEX)}`], ['Прокси → OKX', `${proxy}/?url=${encodeURIComponent(OKXT)}`]);
+      out.sources = await Promise.all(targets.map(async ([n, u]) => { const r = await ping(u); return { n, ok: r.ok, status: r.status, ms: r.ms, err: r.err }; }));
+    }),
+    step(out, 'копии данных', async () => {
+      out.copies = await Promise.all(['crypto', 'stocks', 'funds', 'metals'].map(async (k) => {
+        const r = await ping(`data/market-${k}.json`, 12000);
+        let j = null; try { j = JSON.parse(r.text); } catch { /* not json */ }
+        return { k, ok: r.ok && !!j, updated: j && j.updated, items: j && Array.isArray(j.list) ? j.list.length : null, candles: j && j.candles ? Object.keys(j.candles).length : null, err: r.err };
+      }));
+    }),
+    step(out, 'журнал обновления', async () => { const st = await ping('data/market-status.json'); try { out.status = JSON.parse(st.text); } catch { out.status = null; } }),
+  ]);
+  let tm;
+  const deadline = new Promise((res) => { tm = setTimeout(() => { out.failures.push(`сбор остановлен по времени (${(env.deadline || 40000) / 1000} с), отчёт неполный`); res(); }, env.deadline || 40000); });
+  await Promise.race([run, deadline]);
+  clearTimeout(tm);
   out.errors = errs.slice();
   return out;
 }
 
 export function formatReport(d) {
-  const L = [];
-  L.push(`ОТЧЁТ INVESTGLASS v1, ${fmtD(d.when)}`);
-  L.push(`Страница: ${d.page}`, `Браузер: ${d.ua}`, `Язык ${d.lang}, пояс ${d.tz}, экран ${d.screen}, сеть ${d.conn || '—'}${d.online === false ? ', офлайн' : ''}`);
+  const L = [], A = (x) => (Array.isArray(x) ? x : []);
+  L.push(`ОТЧЁТ INVESTGLASS v2, ${fmtD(d.when)}`);
+  L.push(`Страница: ${d.page || '—'}`, `Браузер: ${d.ua || '—'}`, `Язык ${d.lang || '—'}, пояс ${d.tz || '—'}, экран ${d.screen || '—'}, сеть ${d.conn || '—'}${d.online === false ? ', офлайн' : ''}`);
   L.push('', 'ПРОВЕРКА ВЕРСИИ КОДА (OK значит, что в приложении работает новая версия расчётов)');
-  for (const [n, ok, det] of d.checks) L.push(`${ok ? 'OK ' : 'НЕТ'} ${n}: ${det}`);
+  for (const [n, ok, det] of A(d.checks)) L.push(`${ok ? 'OK ' : 'НЕТ'} ${n}: ${det}`);
+  if (!A(d.checks).length) L.push('не собрано');
   L.push('', `ИСТОЧНИКИ (свой прокси: ${d.proxy})`);
-  for (const s of d.sources) L.push(`${s.ok ? 'OK ' : 'НЕТ'} ${s.n}: ${s.ok ? s.status : s.err || `ошибка ${s.status}`} (${s.ms} мс)`);
-  L.push(`Последний путь запроса: ${d.net.via}; были сбои: ${d.net.bad.join(', ') || 'нет'}; недоступны: ${d.net.dead.join(', ') || 'нет'}`);
+  for (const s of A(d.sources)) L.push(`${s.ok ? 'OK ' : 'НЕТ'} ${s.n}: ${s.ok ? s.status : s.err || `ошибка ${s.status}`} (${s.ms} мс)`);
+  if (!A(d.sources).length) L.push('не собрано');
+  const nt = d.net || { via: '—', bad: [], dead: [] };
+  L.push(`Последний путь запроса: ${nt.via}; были сбои: ${A(nt.bad).join(', ') || 'нет'}; недоступны: ${A(nt.dead).join(', ') || 'нет'}`);
   L.push('', 'КОПИИ ДАННЫХ В РЕПОЗИТОРИИ');
-  for (const c of d.copies) L.push(`${c.ok ? 'OK ' : 'НЕТ'} ${c.k}: обновлено ${fmtD(c.updated)}, активов ${c.items ?? '—'}, рядов свечей ${c.candles ?? '—'}${c.err ? ', ' + c.err : ''}`);
-  if (d.status) L.push(`Последний запуск обновления: ${fmtD(d.status.updated)}`, ...(d.status.log || []).slice(0, 12).map((x) => '  ' + mask(x)));
-  if (d.storage) L.push('', `ХРАНИЛИЩЕ: ключей ${d.storage.count}, символов ${d.storage.total}`, ...d.storage.top.map((x) => '  ' + x));
-  L.push('', `ЖУРНАЛ: записей ${d.journal.total}, закрытых ${d.journal.closed}`, ...d.journal.last.map((x) => '  ' + x));
-  L.push('', `ОШИБКИ С МОМЕНТА ОТКРЫТИЯ (${d.errors.length})`, ...(d.errors.length ? d.errors : ['нет']));
+  for (const c of A(d.copies)) L.push(`${c.ok ? 'OK ' : 'НЕТ'} ${c.k}: обновлено ${fmtD(c.updated)}, активов ${c.items ?? '—'}, рядов свечей ${c.candles ?? '—'}${c.err ? ', ' + c.err : ''}`);
+  if (!A(d.copies).length) L.push('не собрано');
+  if (d.status) L.push(`Последний запуск обновления: ${fmtD(d.status.updated)}`, ...A(d.status.log).slice(0, 12).map((x) => '  ' + mask(x)));
+  if (d.storage) L.push('', `ХРАНИЛИЩЕ: ключей ${d.storage.count}, символов ${d.storage.total}`, ...A(d.storage.top).map((x) => '  ' + x));
+  const j = d.journal || { total: 0, closed: 0, last: [] };
+  L.push('', `ЖУРНАЛ: записей ${j.total}, закрытых ${j.closed}`, ...A(j.last).map((x) => '  ' + x));
+  L.push('', `ОШИБКИ С МОМЕНТА ОТКРЫТИЯ (${A(d.errors).length})`, ...(A(d.errors).length ? d.errors : ['нет']));
+  if (A(d.failures).length) L.push('', 'СБОИ ПРИ СБОРЕ ОТЧЁТА', ...d.failures);
   return L.join('\n');
 }
 
@@ -111,22 +135,25 @@ function mount() {
   if (!w || $('repBox')) return;
   const b = document.createElement('div');
   b.id = 'repBox';
-  b.innerHTML = '<h3>Отчёт для разработчика</h3><p class="hint">Одна кнопка собирает версию кода, проверку источников, возраст копий данных, размер хранилища, последние записи журнала и ошибки. Пароли, токены и тексты заметок в отчёт не попадают. Вставьте отчёт в чат целиком.</p><button class="btn sm" id="repGo">Собрать отчёт</button> <span id="repSt" class="hint"></span><textarea id="repTx" rows="8" readonly style="display:none;width:100%;margin-top:8px"></textarea><div class="row"><button class="btn sm ghost" id="repCopy" hidden>Скопировать</button></div>';
+  b.innerHTML = '<h3>Отчёт для разработчика</h3><p class="hint">Одна кнопка собирает версию кода, проверку источников, возраст копий данных, размер хранилища, последние записи журнала и ошибки. Пароли, токены и тексты заметок в отчёт не попадают. Вставьте отчёт в чат целиком.</p><button type="button" class="btn sm" id="repGo">Собрать отчёт</button> <p id="repSt" class="hint" role="status"></p><textarea id="repTx" rows="8" readonly style="display:none;width:100%;margin-top:8px"></textarea><div class="row"><button type="button" class="btn sm ghost" id="repCopy" hidden>Скопировать</button></div>';
   w.appendChild(b);
+  const st = (t) => { const e = $('repSt'); if (e) e.textContent = t; };
   const copy = async () => {
     const tx = $('repTx'); tx.focus(); tx.select();
-    try { await navigator.clipboard.writeText(tx.value); $('repSt').textContent = 'Скопировано. Вставьте в чат (Ctrl+V).'; }
-    catch { try { document.execCommand('copy'); $('repSt').textContent = 'Скопировано. Вставьте в чат (Ctrl+V).'; } catch { $('repSt').textContent = 'Не удалось скопировать: нажмите в поле, Ctrl+A, затем Ctrl+C.'; } }
+    try { await navigator.clipboard.writeText(tx.value); st('Скопировано. Вставьте в чат (Ctrl+V).'); }
+    catch { try { document.execCommand('copy'); st('Скопировано. Вставьте в чат (Ctrl+V).'); } catch { st('Не удалось скопировать: нажмите в поле, Ctrl+A, затем Ctrl+C.'); } }
   };
-  $('repGo').onclick = async () => {
-    $('repGo').disabled = true; $('repSt').textContent = 'Собираю, 10–20 секунд…';
+  const go = $('repGo');
+  go.addEventListener('click', async () => {
+    go.disabled = true; go.textContent = 'Собираю…'; st('Кнопка нажата, собираю отчёт: до 40 секунд…');
     try {
-      const d = await collect({ storage: localStorage });
+      let storage = null; try { storage = localStorage; } catch { /* нет доступа */ }
+      const d = await collect({ storage }, st);
       const tx = $('repTx'); tx.value = formatReport(d); tx.style.display = 'block'; $('repCopy').hidden = false;
       await copy();
-    } catch (e) { $('repSt').textContent = 'Ошибка сбора: ' + mask(e.message); }
-    $('repGo').disabled = false;
-  };
-  $('repCopy').onclick = copy;
+    } catch (e) { st('Ошибка сбора: ' + mask(e && e.message)); }
+    go.disabled = false; go.textContent = 'Собрать отчёт ещё раз';
+  });
+  $('repCopy').addEventListener('click', copy);
 }
 if (typeof document !== 'undefined') { new MutationObserver(mount).observe(document.body, { childList: true, subtree: true }); mount(); }
