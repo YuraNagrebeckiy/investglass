@@ -1,12 +1,14 @@
 // Кнопка «Собрать отчёт» в настройках: собирает сведения о версии, источниках данных, копиях, хранилище и ошибках
 // в один текст. Значения из хранилища (пароли, токены, заметки) в отчёт не попадают, только имена ключей и размеры.
 // Каждый раздел собирается отдельно: если один упал или завис, остальные всё равно попадают в отчёт.
+// Нажатия ловятся одним обработчиком на весь документ: он не зависит от того, перерисовывалось ли окно настроек.
 import { rsi } from './engine/indicators.js';
 import { riskPlan } from './engine/risk.js';
 import * as signal from './engine/signal.js';
 import * as netmod from './data/net.js';
 import * as journal from './journal.js';
 
+export const BUTTON_VERSION = 'v3';
 const $ = (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null);
 const SECRET_KEY = /(tok|pass|pwd|secret|key|auth)/i;
 
@@ -108,7 +110,7 @@ export async function collect(env = {}, progress = () => {}) {
 
 export function formatReport(d) {
   const L = [], A = (x) => (Array.isArray(x) ? x : []);
-  L.push(`ОТЧЁТ INVESTGLASS v2, ${fmtD(d.when)}`);
+  L.push(`ОТЧЁТ INVESTGLASS ${BUTTON_VERSION}, ${fmtD(d.when)}`);
   L.push(`Страница: ${d.page || '—'}`, `Браузер: ${d.ua || '—'}`, `Язык ${d.lang || '—'}, пояс ${d.tz || '—'}, экран ${d.screen || '—'}, сеть ${d.conn || '—'}${d.online === false ? ', офлайн' : ''}`);
   L.push('', 'ПРОВЕРКА ВЕРСИИ КОДА (OK значит, что в приложении работает новая версия расчётов)');
   for (const [n, ok, det] of A(d.checks)) L.push(`${ok ? 'OK ' : 'НЕТ'} ${n}: ${det}`);
@@ -130,6 +132,34 @@ export function formatReport(d) {
   return L.join('\n');
 }
 
+const st = (t) => { const e = $('repSt'); if (e) e.textContent = t; };
+
+async function copyReport() {
+  const tx = $('repTx'); if (!tx) return;
+  tx.focus(); tx.select();
+  try { await navigator.clipboard.writeText(tx.value); st('Скопировано. Вставьте в чат (Ctrl+V).'); }
+  catch { try { document.execCommand('copy'); st('Скопировано. Вставьте в чат (Ctrl+V).'); } catch { st('Не удалось скопировать: нажмите в поле, Ctrl+A, затем Ctrl+C.'); } }
+}
+
+let busy = false;
+async function runReport() {
+  if (busy) return;
+  busy = true;
+  const go = $('repGo');
+  st('Кнопка нажата, собираю отчёт: до 40 секунд…');
+  if (go) { go.disabled = true; go.textContent = 'Собираю…'; }
+  try {
+    let storage = null; try { storage = localStorage; } catch { /* нет доступа */ }
+    const d = await collect({ storage }, st);
+    const tx = $('repTx');
+    if (tx) { tx.value = formatReport(d); tx.style.display = 'block'; }
+    const cp = $('repCopy'); if (cp) cp.hidden = false;
+    await copyReport();
+  } catch (e) { st('Ошибка сбора: ' + mask(e && e.message)); }
+  const g2 = $('repGo'); if (g2) { g2.disabled = false; g2.textContent = 'Собрать отчёт ещё раз'; }
+  busy = false;
+}
+
 function mount() {
   const w = $('cfgData');
   if (!w || $('repBox')) return;
@@ -137,23 +167,16 @@ function mount() {
   b.id = 'repBox';
   b.innerHTML = '<h3>Отчёт для разработчика</h3><p class="hint">Одна кнопка собирает версию кода, проверку источников, возраст копий данных, размер хранилища, последние записи журнала и ошибки. Пароли, токены и тексты заметок в отчёт не попадают. Вставьте отчёт в чат целиком.</p><button type="button" class="btn sm" id="repGo">Собрать отчёт</button> <p id="repSt" class="hint" role="status"></p><textarea id="repTx" rows="8" readonly style="display:none;width:100%;margin-top:8px"></textarea><div class="row"><button type="button" class="btn sm ghost" id="repCopy" hidden>Скопировать</button></div>';
   w.appendChild(b);
-  const st = (t) => { const e = $('repSt'); if (e) e.textContent = t; };
-  const copy = async () => {
-    const tx = $('repTx'); tx.focus(); tx.select();
-    try { await navigator.clipboard.writeText(tx.value); st('Скопировано. Вставьте в чат (Ctrl+V).'); }
-    catch { try { document.execCommand('copy'); st('Скопировано. Вставьте в чат (Ctrl+V).'); } catch { st('Не удалось скопировать: нажмите в поле, Ctrl+A, затем Ctrl+C.'); } }
-  };
-  const go = $('repGo');
-  go.addEventListener('click', async () => {
-    go.disabled = true; go.textContent = 'Собираю…'; st('Кнопка нажата, собираю отчёт: до 40 секунд…');
-    try {
-      let storage = null; try { storage = localStorage; } catch { /* нет доступа */ }
-      const d = await collect({ storage }, st);
-      const tx = $('repTx'); tx.value = formatReport(d); tx.style.display = 'block'; $('repCopy').hidden = false;
-      await copy();
-    } catch (e) { st('Ошибка сбора: ' + mask(e && e.message)); }
-    go.disabled = false; go.textContent = 'Собрать отчёт ещё раз';
-  });
-  $('repCopy').addEventListener('click', copy);
+  st(`Версия кнопки ${BUTTON_VERSION}: обработчик подключён, можно нажимать.`);
 }
-if (typeof document !== 'undefined') { new MutationObserver(mount).observe(document.body, { childList: true, subtree: true }); mount(); }
+
+if (typeof document !== 'undefined') {
+  // Один обработчик на всём документе, в фазе перехвата: срабатывает раньше остальных и переживает перерисовку окна настроек.
+  document.addEventListener('click', (e) => {
+    const t = e.target && e.target.closest ? e.target.closest('#repGo, #repCopy') : null;
+    if (!t) return;
+    if (t.id === 'repGo') runReport(); else copyReport();
+  }, true);
+  new MutationObserver(mount).observe(document.body, { childList: true, subtree: true });
+  mount();
+}
