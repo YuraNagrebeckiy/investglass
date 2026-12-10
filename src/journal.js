@@ -1,4 +1,5 @@
 import { esc } from './util/esc.js';
+import { tradePnl } from './engine/trade.js';
 
 const K = 'ig_journal';
 export const all = () => { try { return JSON.parse(localStorage.getItem(K)) || []; } catch { return []; } };
@@ -25,8 +26,40 @@ export function toCSV() {
   return [h.join(';')].concat(all().map((r) => h.map((k) => cell(r, k)).join(';'))).join('\n');
 }
 
+// Результат сделки в деньгах относительно внесённых сумм.
+// Комиссия берётся из плана записи (feesAtStop = объём × (вход + стоп) × ставка), иначе 0,1%.
+// Funding и плата за заём не учитываются, налог не вычитается.
+export const currencyOf = (r) => (r.market === 'crypto' ? 'USDT' : '₽');
+
+export function feeRateOf(r) {
+  const p = r.plan;
+  if (p && r.qty > 0 && p.feesAtStop > 0) {
+    const f = p.feesAtStop / (r.qty * (r.price + r.stop));
+    if (Number.isFinite(f) && f > 0 && f < 0.05) return f;
+  }
+  return 0.001;
+}
+
+export function resultOf(r, exitPrice = r.exit, endTs = r.exitTs ? Date.parse(r.exitTs) : Date.now()) {
+  const x = +exitPrice;
+  if (!Number.isFinite(x) || !(+r.qty > 0) || !(+r.price > 0)) return null;
+  const p = tradePnl({ ...r, lev: r.lev || 1 }, x, endTs, { feeRate: feeRateOf(r) });
+  const eq = +r.equity > 0 ? +r.equity : null;
+  return { net: p.net, gross: p.gross, fees: p.fees, margin: p.margin, equity: eq, pctEquity: eq ? (p.net / eq) * 100 : null, pctInvested: p.margin > 0 ? (p.net / p.margin) * 100 : null, cur: currencyOf(r) };
+}
+
+const nf = (x, d = 2) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(x);
+export const sgn = (x, d = 2) => (x > 0 ? '+' : x < 0 ? '−' : '') + nf(Math.abs(x), d);
+
 export function render(el) {
   const rows = all();
-  el.innerHTML = '<tr><th>Дата</th><th>Актив</th><th>Напр.</th><th>Вход</th><th>Стоп</th><th>Тейк</th><th>Светофор</th><th>Статус</th><th>Итог, R</th><th></th></tr>' +
-    rows.map((r) => `<tr><td>${esc(String(r.ts).slice(0, 16).replace('T', ' '))}</td><td>${esc(r.symbol)}</td><td>${esc(r.dir)}</td><td>${esc(r.price)}</td><td>${esc((+r.stop).toPrecision(6))}</td><td>${esc((+r.tp).toPrecision(6))}</td><td>${r.lights ? [r.lights.macd, r.lights.ema, r.lights.rsi].map((x) => `<i class="dot ${esc(x)}"></i>`).join('') : ''}</td><td>${esc(r.status)}</td><td>${r.pnlR != null ? esc((+r.pnlR).toFixed(2)) : ''}</td><td>${r.status === 'open' ? `<button class="mini" data-close="${esc(r.id)}">Закрыть</button>` : ''}</td></tr>`).join('');
+  el.innerHTML = '<tr><th>Дата</th><th>Актив</th><th>Напр.</th><th>Вход</th><th>Стоп</th><th>Тейк</th><th>Светофор</th><th>Статус</th><th>Итог, R</th><th>Результат</th><th>% капитала</th><th></th></tr>' +
+    rows.map((r) => {
+      const res = r.status === 'closed' ? resultOf(r) : null;
+      const cls = res ? (res.net > 0 ? 'good' : res.net < 0 ? 'bad' : '') : '';
+      const word = res ? (res.net > 0 ? 'прибыль ' : res.net < 0 ? 'убыток ' : 'ноль ') : '';
+      const resCell = res ? `<span class="${cls}" title="${esc(r.exitNote || '')}">${esc(word + sgn(res.net) + ' ' + res.cur)}</span>` : '';
+      const pctCell = res && res.pctEquity != null ? `<span class="${cls}">${esc(sgn(res.pctEquity) + ' %')}</span>` : '';
+      return `<tr><td>${esc(String(r.ts).slice(0, 16).replace('T', ' '))}</td><td>${esc(r.symbol)}</td><td>${esc(r.dir)}</td><td>${esc(r.price)}</td><td>${esc((+r.stop).toPrecision(6))}</td><td>${esc((+r.tp).toPrecision(6))}</td><td>${r.lights ? [r.lights.macd, r.lights.ema, r.lights.rsi].map((x) => `<i class="dot ${esc(x)}"></i>`).join('') : ''}</td><td>${esc(r.status)}</td><td>${r.pnlR != null ? esc((+r.pnlR).toFixed(2)) : ''}</td><td>${resCell}</td><td>${pctCell}</td><td>${r.status === 'open' ? `<button class="mini" data-close="${esc(r.id)}">Закрыть</button>` : ''}</td></tr>`;
+    }).join('');
 }
