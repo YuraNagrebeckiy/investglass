@@ -1,3 +1,5 @@
+import { esc } from './util/esc.js';
+
 const K = 'ig_journal';
 export const all = () => { try { return JSON.parse(localStorage.getItem(K)) || []; } catch { return []; } };
 const save = (a) => localStorage.setItem(K, JSON.stringify(a));
@@ -26,5 +28,5 @@ export function toCSV() {
 export function render(el) {
   const rows = all();
   el.innerHTML = '<tr><th>Дата</th><th>Актив</th><th>Напр.</th><th>Вход</th><th>Стоп</th><th>Тейк</th><th>Светофор</th><th>Статус</th><th>Итог, R</th><th></th></tr>' +
-    rows.map((r) => `<tr><td>${r.ts.slice(0, 16).replace('T', ' ')}</td><td>${r.symbol}</td><td>${r.dir}</td><td>${r.price}</td><td>${(+r.stop).toPrecision(6)}</td><td>${(+r.tp).toPrecision(6)}</td><td>${r.lights ? [r.lights.macd, r.lights.ema, r.lights.rsi].map((x) => `<i class="dot ${x}"></i>`).join('') : ''}</td><td>${r.status}</td><td>${r.pnlR != null ? r.pnlR.toFixed(2) : ''}</td><td>${r.status === 'open' ? `<button class="mini" data-close="${r.id}">Закрыть</button>` : ''}</td></tr>`).join('');
+    rows.map((r) => `<tr><td>${esc(String(r.ts).slice(0, 16).replace('T', ' '))}</td><td>${esc(r.symbol)}</td><td>${esc(r.dir)}</td><td>${esc(r.price)}</td><td>${esc((+r.stop).toPrecision(6))}</td><td>${esc((+r.tp).toPrecision(6))}</td><td>${r.lights ? [r.lights.macd, r.lights.ema, r.lights.rsi].map((x) => `<i class="dot ${esc(x)}"></i>`).join('') : ''}</td><td>${esc(r.status)}</td><td>${r.pnlR != null ? esc((+r.pnlR).toFixed(2)) : ''}</td><td>${r.status === 'open' ? `<button class="mini" data-close="${esc(r.id)}">Закрыть</button>` : ''}</td></tr>`).join('');
 }
