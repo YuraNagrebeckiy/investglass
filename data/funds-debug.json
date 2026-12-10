@@ -1,9 +1,179 @@
 {
- "updated": "2026-12-09T21:04:09.640Z",
+ "updated": "2026-12-10T09:43:05.866Z",
  "steps": [
   {
    "name": "TQBR classification",
-   "error": "fetch failed (UND_ERR_CONNECT_TIMEOUT)"
+   "status": 200,
+   "rows": 511,
+   "groups": {
+    "INSTRID=EQIN|SECTYPE=1|LEVEL=2": {
+     "count": 30,
+     "sample": [
+      "ABIO iАРТГЕН ао",
+      "AKRN Акрон",
+      "APTK Аптеки36и6",
+      "BAZA iБАЗИС",
+      "BTBR iВ2В-РТС",
+      "DATA iАренадата"
+     ]
+    },
+    "INSTRID=EQIN|SECTYPE=1|LEVEL=3": {
+     "count": 122,
+     "sample": [
+      "ABRD АбрауДюрсо",
+      "AMEZ АшинскийМЗ",
+      "APRI АПРИ",
+      "ARSA Арсагера",
+      "ASSB АстрЭнСб",
+      "AVAN Авангрд-ао"
+     ]
+    },
+    "INSTRID=EQIN|SECTYPE=1|LEVEL=1": {
+     "count": 61,
+     "sample": [
+      "AFKS Система ао",
+      "AFLT Аэрофлот",
+      "ALRS АЛРОСА ао",
+      "AQUA ИНАРКТИКА",
+      "ASTR iАстра ао",
+      "BELU НоваБев ао"
+     ]
+    },
+    "INSTRID=IFTF|SECTYPE=J|LEVEL=1": {
+     "count": 120,
+     "sample": [
+      "AIIQ AIIQ ETF",
+      "AKAI AKAI ETF",
+      "AKBC AKBC ETF",
+      "AKCN AKCN ETF",
+      "AKFB AKFB ETF",
+      "AKFN AKFN ETF"
+     ]
+    },
+    "INSTRID=EQIN|SECTYPE=2|LEVEL=3": {
+     "count": 41,
+     "sample": [
+      "BANEP Башнефт ап",
+      "BISVP БашИнСв ап",
+      "BSPBP БСП ап",
+      "CNTLP Телеграф-п",
+      "DZRDP ДонскЗР п",
+      "GAZAP ГАЗ ап"
+     ]
+    },
+    "INSTRID=IFAY|SECTYPE=J|LEVEL=1": {
+     "count": 1,
+     "sample": [
+      "CNYM CNYM ETF"
+     ]
+    },
+    "INSTRID=IFTF|SECTYPE=J|LEVEL=3": {
+     "count": 1,
+     "sample": [
+      "MONY MONY ETF"
+     ]
+    },
+    "INSTRID=EQIN|SECTYPE=2|LEVEL=1": {
+     "count": 5,
+     "sample": [
+      "MTLRP Мечел ап",
+      "RTKMP Ростел -ап",
+      "SBERP Сбербанк-п",
+      "TATNP Татнфт 3ап",
+      "TRNFP Транснф ап"
+     ]
+    },
+    "INSTRID=EQIN|SECTYPE=D|LEVEL=3": {
+     "count": 1,
+     "sample": [
+      "OKEY OKEY-гдр"
+     ]
+    },
+    "INSTRID=IFA1|SECTYPE=9|LEVEL=3": {
+     "count": 30,
+     "sample": [
+      "RU0005418747 ФондПервый",
+      "RU0006922010 ФондКонс",
+      "RU0006922044 БКСАкцрост",
+      "RU000A0HGNG6 АрсагераФА",
+      "RU000A0HGNH4 ПИФАрсСИ",
+      "RU000A0JP773 БКС РосАкц"
+     ]
+    },
+    "INSTRID=IFA1|SECTYPE=B|LEVEL=3": {
+     "count": 54,
+     "sample": [
+      "RU000A0JPZL7 АкБрс-Инв",
+      "RU000A0JPZP8 АкБрс-Прсп",
+      "RU000A0JRHC0 ПИФ АТРИУМ",
+      "RU000A0JUYB1 ЗПИФЛофтин",
+      "RU000A0JWCE7 Перловский",
+      "RU000A0JXP78 ЗПИФДОМ.РФ"
+     ]
+    },
+    "INSTRID=IFA1|SECTYPE=A|LEVEL=3": {
+     "count": 39,
+     "sample": [
+      "RU000A0JUR61 ПИФ КОНСЕР",
+      "RU000A0ZZCD8 ИПИФМирИнв",
+      "RU000A0ZZVH9 ГПБУАЕОбИП",
+      "RU000A102PE0 Фондсуб1",
+      "RU000A102PF7 Фондсуб2",
+      "RU000A102PQ4 ФондСубРуб"
+     ]
+    },
+    "INSTRID=IFA1|SECTYPE=B|LEVEL=2": {
+     "count": 4,
+     "sample": [
+      "RU000A101NK4 ЗПИФ ФПР",
+      "XACCSK Акцент 5",
+      "XHOUSE ЗПИФ ИНВНД",
+      "XWIMRD ВИМ РД 3"
+     ]
+    },
+    "INSTRID=IFA1|SECTYPE=B|LEVEL=1": {
+     "count": 1,
+     "sample": [
+      "RU000A102N77 ЗПИФРД"
+     ]
+    },
+    "INSTRID=EQIN|SECTYPE=2|LEVEL=2": {
+     "count": 1,
+     "sample": [
+      "SNGSP Сургнфгз-п"
+     ]
+    }
+   }
+  },
+  {
+   "name": "names that look like funds",
+   "hint": [
+    "AIIQ | AIIQ ETF | БПИФ Первая ИИнтеллект | IFTF/J/1",
+    "AKAI | AKAI ETF | БПИФ Антиинфляционный | IFTF/J/1",
+    "AKBC | AKBC ETF | БПИФ Альфа Индекс голуб фишек | IFTF/J/1",
+    "AKCN | AKCN ETF | БПИФ Альфа Индекс потреб сект | IFTF/J/1",
+    "AKFB | AKFB ETF | БПИФ Альфа Обл с перем купоном | IFTF/J/1",
+    "AKFN | AKFN ETF | БПИФ Альфа Индекс финансов | IFTF/J/1",
+    "AKGD | AKGD ETF | БПИФ Альфа Капитал Золото | IFTF/J/1",
+    "AKGP | AKGP ETF | БПИФ АльфаКап Управ валют обл | IFTF/J/1",
+    "AKHT | AKHT ETF | БПИФ Альфа Капитал ИТ Лидеры | IFTF/J/1",
+    "AKIE | ETF AKIE | БПИФ Альфа Упр Акции с доходом | IFTF/J/1",
+    "AKMB | ETF AKMB | БПИФ Альфа Управляем облигации | IFTF/J/1",
+    "AKMC | AKMC ETF | БПИФ Альфа Денежный рынок Юани | IFTF/J/1",
+    "AKME | ETF AKME | БПИФ Альфа Управляем Акции | IFTF/J/1",
+    "AKMM | AKMM ETF | БПИФ Альфа Денежный рынок | IFTF/J/1",
+    "AKMP | AKMP ETF | БПИФ Альфа Денежный рынок Плюс | IFTF/J/1",
+    "AKPP | AKPP ETF | БПИФ Альфа Платина-Палладий | IFTF/J/1",
+    "AKQU | AKQU ETF | БПИФ Альфа Капитал Квант | IFTF/J/1",
+    "AKUP | AKUP ETF | Альфа-Капитал Умный портфель | IFTF/J/1",
+    "AMFL | AMFL ETF | БПИФ АТОН – Флоатеры | IFTF/J/1",
+    "AMGB | AMGB ETF | БПИФ АТОН - Длинные ОФЗ | IFTF/J/1",
+    "AMGL | AMGL ETF | АТОН - Накопительный в Золоте | IFTF/J/1",
+    "AMIX | AMIX ETF | АТОН – Индекс МосБиржи | IFTF/J/1",
+    "AMNR | AMNR ETF | АТОН – Накопительный в рублях | IFTF/J/1",
+    "AMNY | AMNY ETF | АТОН - Накопительный в юанях | IFTF/J/1",
+    "AMRE | AMRE ETF | БПИФ АТОН – Российские акции + | IFTF/J/1"
+   ]
   },
   {
    "name": "boards of shares market",
