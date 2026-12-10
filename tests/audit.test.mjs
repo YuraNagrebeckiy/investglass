@@ -1,5 +1,5 @@
 // Воспроизводимые проверки аудита InvestGlass. Каждый тест описывает ПРАВИЛЬНОЕ поведение.
-// Дефекты, подтверждённые аудитом, помечены { todo }: они падают, но не ломают npm test.
+// Дефекты, которые ещё не исправлены, помечены { todo }: они падают, но не ломают npm test.
 // Когда дефект исправлен, уберите пометку todo у соответствующего теста.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +12,7 @@ let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483
 const walk = (n, drift, vol = 3, p0 = 100) => { let c = p0; return Array.from({ length: n }, (_, i) => { c += drift + rnd() * vol; return { t: i, o: c, h: c + vol / 3, l: c - vol / 3, c }; }); };
 const TODO = { todo: 'дефект подтверждён аудитом, исправление в плане' };
 
-test('A1 [signal.js lights] EMA200 не должна подменяться EMA50 при короткой истории', TODO, () => {
+test('A1 [signal.js lights] EMA200 не должна подменяться EMA50 при короткой истории', () => {
   let same = 0;
   for (let k = 0; k < 200; k++) {
     const d = walk(120, rnd() * 1.2);
@@ -22,7 +22,7 @@ test('A1 [signal.js lights] EMA200 не должна подменяться EMA5
   assert.ok(same < 200, `EMA200 заменена EMA50 в ${same} из 200 рядов; ожидается отдельное состояние «нет данных»`);
 });
 
-test('A2 [signal.js evaluate] при 33 свечах MACD недоступен, светофор не должен показывать значение', TODO, () => {
+test('A2 [signal.js evaluate] при 33 свечах MACD недоступен, светофор не должен показывать значение', () => {
   const d = walk(33, 0.5), m = macd(d.map((x) => x.c));
   assert.ok(Number.isNaN(m.hist.at(-1)), 'контроль: MACD-гистограмма действительно NaN на 33 свечах');
   const r = evaluate({ '1d': d }, 'long', 'mid', PRESETS.stocks);
@@ -49,14 +49,14 @@ test('A4 [screener.js refresh] стоп должен считаться по ATR
   assert.ok(Math.abs(dist - 2 * atr1h) / (2 * atr1h) < 0.05, `стоп ${dist.toFixed(2)} вместо ${(2 * atr1h).toFixed(2)} (ATR взят с 1d)`);
 });
 
-test('B1 [risk.js] отрицательный капитал не должен давать отрицательный объём', TODO, () => {
+test('B1 [risk.js] отрицательный капитал не должен давать отрицательный объём', () => {
   assert.ok(riskPlan({ direction: 'long', entry: 100, atr: 2, equity: -1000 }).qty >= 0);
 });
-test('B2 [risk.js] нулевая цена входа должна отклоняться, а не давать конечный объём', TODO, () => {
+test('B2 [risk.js] нулевая цена входа должна отклоняться, а не давать конечный объём', () => {
   const r = riskPlan({ direction: 'long', entry: 0, atr: 2, equity: 1000 });
   assert.ok(!(Number.isFinite(r.qty) && r.qty > 0), `qty=${r.qty}`);
 });
-test('B3 [risk.js] стоп лонга не должен уходить в отрицательную цену без признака ошибки', TODO, () => {
+test('B3 [risk.js] стоп лонга не должен уходить в отрицательную цену без признака ошибки', () => {
   const r = riskPlan({ direction: 'long', entry: 100, atr: 60, equity: 1000 });
   assert.ok(r.stop > 0 || r.qty === 0 || r.invalid, `stop=${r.stop}, qty=${r.qty}`);
 });
@@ -73,7 +73,7 @@ test('C2 [alerts.js price] выражение +null не должно счита
   assert.ok(!Number.isFinite(p) || p > 0, `price=${p}`);
 });
 
-test('D1 [indicators.js rsi] плоский ряд: RSI не должен быть 100', TODO, () => {
+test('D1 [indicators.js rsi] плоский ряд: RSI не должен быть 100', () => {
   const v = rsi(Array.from({ length: 40 }, () => 100)).at(-1);
   assert.ok(v !== 100, `RSI плоского ряда = ${v}`);
 });
