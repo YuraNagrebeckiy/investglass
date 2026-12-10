@@ -1,3 +1,6 @@
+import './jresult.js';
+import './report.js';
+
 const fix = () => {
   document.querySelectorAll('#shLights .mini-t th:first-child').forEach((th) => { if (th.textContent !== 'ТФ') th.textContent = 'ТФ'; });
   document.querySelectorAll('.tour-card p').forEach((p) => {

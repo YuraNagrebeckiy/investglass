@@ -1,3 +1,5 @@
+import { esc } from './util/esc.js';
+
 const RESERVED = new Set(['ig_user', 'ig_users', 'ig_sound', 'ig_bsize', 'ig_theme']);
 export const profile = localStorage.getItem('ig_user') || '';
 const PFX = profile ? 'u:' + profile + ':' : '';
@@ -75,8 +77,8 @@ function mountProfile() {
   const draw = () => {
     const list = ['', ...users()];
     sh.innerHTML = `<div class="panel" style="max-width:560px"><div class="sh-head"><h2>Профили</h2><button class="mini" id="usrX">Закрыть</button></div>
-    <p class="hint">Профиль хранит журнал, рисунки, уведомления, избранное и планы отдельно от других. Сейчас: <b>${profile || 'Основной'}</b>.</p>
-    ${list.map((u) => `<div class="chip"><span><b>${u || 'Основной'}</b></span><button class="mini" data-u="${u}">${u === profile ? 'Текущий' : 'Войти'}</button></div>`).join('')}
+    <p class="hint">Профиль хранит журнал, рисунки, уведомления, избранное и планы отдельно от других. Сейчас: <b>${esc(profile || 'Основной')}</b>.</p>
+    ${list.map((u) => `<div class="chip"><span><b>${esc(u || 'Основной')}</b></span><button class="mini" data-u="${esc(u)}">${u === profile ? 'Текущий' : 'Войти'}</button></div>`).join('')}
     <div class="row"><input id="usrNew" placeholder="Имя нового профиля" style="max-width:240px"><button class="btn sm" id="usrAdd">Создать и войти</button></div>
     <h3>Перенос данных</h3><div class="row"><button class="btn sm ghost" id="usrExp">Скачать данные профиля</button><button class="btn sm ghost" id="usrImp">Загрузить из файла</button><input type="file" id="usrFile" accept="application/json" hidden></div>
     <div class="note">Это профили на этом устройстве, пароля нет, данные лежат в памяти браузера. Для входа с паролем и синхронизации между телефоном и компьютером нужен сервер, например Supabase или Firebase. Пока используйте скачивание и загрузку файла.</div></div>`;
@@ -103,7 +105,8 @@ function mountProfile() {
       const f = e.target.files[0]; if (!f) return;
       try {
         const js = JSON.parse(await f.text());
-        for (const [k, v] of Object.entries(js.data || {})) if (k.startsWith('ig_')) localStorage.setItem(k, v);
+        // Импорт принимает только строки и только пользовательские ключи ig_*; служебные ключи профилей не перезаписываются.
+        for (const [k, v] of Object.entries(js.data || {})) if (k.startsWith('ig_') && !RESERVED.has(k) && typeof v === 'string') localStorage.setItem(k, v);
         location.reload();
       } catch { alert('Файл не распознан'); }
     };

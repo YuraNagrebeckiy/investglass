@@ -1,3 +1,13 @@
+// Для некорректных входных данных объём равен нулю, plan.invalid = true, plan.reason объясняет причину.
+// rrNet при этом равен 0, чтобы проверка «R:R ниже порога» в интерфейсе сработала и сигнал не считался зелёным.
+function invalidPlan(reason, stop, tp) {
+  return {
+    stop, tp, qty: 0, notional: 0, margin: 0, capped: false,
+    feesAtTp: 0, feesAtStop: 0, carry: 0, rewardNet: 0, lossNet: 0,
+    rrNet: 0, breakeven: NaN, stopTooCloseToLiq: false, invalid: true, reason,
+  };
+}
+
 export function riskPlan(p) {
   const o = {
     direction: 'long', entry: 0, atr: 0, equity: 0, riskPct: 1, stopK: 2, tpK: 3,
@@ -6,6 +16,12 @@ export function riskPlan(p) {
   const d = o.direction === 'short' ? -1 : 1;
   const stop = o.entry - d * o.stopK * o.atr;
   const tp = o.entry + d * o.tpK * o.atr;
+  if (!Number.isFinite(o.entry) || o.entry <= 0) return invalidPlan('нет цены входа', stop, tp);
+  if (!Number.isFinite(o.equity) || o.equity <= 0) return invalidPlan('капитал должен быть больше нуля', stop, tp);
+  if (!Number.isFinite(o.riskPct) || o.riskPct <= 0) return invalidPlan('риск должен быть больше нуля', stop, tp);
+  if (!Number.isFinite(o.atr) || o.atr <= 0) return invalidPlan('ATR недоступен', stop, tp);
+  if (!Number.isFinite(o.stopK) || o.stopK <= 0) return invalidPlan('множитель стопа должен быть больше нуля', stop, tp);
+  if (d === 1 && stop <= 0) return invalidPlan('стоп уходит в отрицательную цену: уменьшите множитель стопа', stop, tp);
   const stopDist = o.stopK * o.atr;
   const days = o.holdHours / 24;
   let carryFrac;

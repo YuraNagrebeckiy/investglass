@@ -8,18 +8,21 @@ export function ema(v, n) {
   return out;
 }
 
+// Плоский ряд (нет ни роста, ни падения) даёт нейтральные 50, а не 100.
+const rsiOf = (g, l) => (g === 0 && l === 0 ? 50 : l === 0 ? 100 : 100 - 100 / (1 + g / l));
+
 export function rsi(c, n = 14) {
   const out = new Array(c.length).fill(NaN);
   if (c.length <= n) return out;
   let g = 0, l = 0;
   for (let i = 1; i <= n; i++) { const d = c[i] - c[i - 1]; if (d >= 0) g += d; else l -= d; }
   g /= n; l /= n;
-  out[n] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  out[n] = rsiOf(g, l);
   for (let i = n + 1; i < c.length; i++) {
     const d = c[i] - c[i - 1];
     g = (g * (n - 1) + Math.max(d, 0)) / n;
     l = (l * (n - 1) + Math.max(-d, 0)) / n;
-    out[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+    out[i] = rsiOf(g, l);
   }
   return out;
 }

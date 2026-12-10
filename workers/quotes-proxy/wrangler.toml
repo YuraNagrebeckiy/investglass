@@ -1,0 +1,7 @@
+name = "investglass-quotes"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Адреса сайтов, которым разрешено пользоваться прокси, через запятую (только схема и домен, без пути).
+ALLOWED_ORIGINS = "https://yuranagrebeckiy.github.io"
