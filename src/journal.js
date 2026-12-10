@@ -20,6 +20,17 @@ export function close(id, exit, note, snapshot) {
   save(a);
 }
 
+// Исправление цены выхода у уже закрытой сделки: время закрытия остаётся, добавляется отметка об исправлении.
+export function fixExit(id, exit, note) {
+  const a = all(), r = a.find((x) => String(x.id) === String(id));
+  if (!r || r.status !== 'closed' || !(+exit > 0)) return false;
+  const d = r.dir === 'short' ? -1 : 1;
+  const risk = Math.abs(r.price - r.stop) || 1;
+  Object.assign(r, { exit: +exit, exitNote: note != null ? note : r.exitNote, exitFixedTs: new Date().toISOString(), pnlR: (d * (+exit - r.price)) / risk, pnlPct: d * (+exit / r.price - 1) * 100 });
+  save(a);
+  return true;
+}
+
 export function toCSV() {
   const h = ['ts', 'market', 'symbol', 'dir', 'price', 'stop', 'tp', 'qty', 'consensus', 'macd', 'ema', 'rsi', 'status', 'exit', 'pnlR', 'pnlPct'];
   const cell = (r, k) => (k in r ? r[k] : r.lights && k in r.lights ? r.lights[k] : '');
@@ -60,6 +71,7 @@ export function render(el) {
       const word = res ? (res.net > 0 ? 'прибыль ' : res.net < 0 ? 'убыток ' : 'ноль ') : '';
       const resCell = res ? `<span class="${cls}" title="${esc(r.exitNote || '')}">${esc(word + sgn(res.net) + ' ' + res.cur)}</span>` : '';
       const pctCell = res && res.pctEquity != null ? `<span class="${cls}">${esc(sgn(res.pctEquity) + ' %')}</span>` : '';
-      return `<tr><td>${esc(String(r.ts).slice(0, 16).replace('T', ' '))}</td><td>${esc(r.symbol)}</td><td>${esc(r.dir)}</td><td>${esc(r.price)}</td><td>${esc((+r.stop).toPrecision(6))}</td><td>${esc((+r.tp).toPrecision(6))}</td><td>${r.lights ? [r.lights.macd, r.lights.ema, r.lights.rsi].map((x) => `<i class="dot ${esc(x)}"></i>`).join('') : ''}</td><td>${esc(r.status)}</td><td>${r.pnlR != null ? esc((+r.pnlR).toFixed(2)) : ''}</td><td>${resCell}</td><td>${pctCell}</td><td>${r.status === 'open' ? `<button class="mini" data-close="${esc(r.id)}">Закрыть</button>` : ''}</td></tr>`;
+      const act = r.status === 'open' ? `<button class="mini" data-close="${esc(r.id)}">Закрыть</button>` : `<button class="mini" data-fixexit="${esc(r.id)}">Править выход</button>`;
+      return `<tr><td>${esc(String(r.ts).slice(0, 16).replace('T', ' '))}</td><td>${esc(r.symbol)}</td><td>${esc(r.dir)}</td><td>${esc(r.price)}</td><td>${esc((+r.stop).toPrecision(6))}</td><td>${esc((+r.tp).toPrecision(6))}</td><td>${r.lights ? [r.lights.macd, r.lights.ema, r.lights.rsi].map((x) => `<i class="dot ${esc(x)}"></i>`).join('') : ''}</td><td>${esc(r.status)}</td><td>${r.pnlR != null ? esc((+r.pnlR).toFixed(2)) : ''}</td><td>${resCell}</td><td>${pctCell}</td><td>${act}</td></tr>`;
     }).join('');
 }
