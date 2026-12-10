@@ -1,5 +1,6 @@
 import { esc } from './util/esc.js';
 import { tradePnl } from './engine/trade.js';
+import { sealOf, checkSeal } from './engine/lock.js';
 
 const K = 'ig_journal';
 export const all = () => { try { return JSON.parse(localStorage.getItem(K)) || []; } catch { return []; } };
@@ -8,6 +9,7 @@ const save = (a) => localStorage.setItem(K, JSON.stringify(a));
 export function add(e) {
   const a = all();
   const rec = { id: Date.now(), ts: new Date().toISOString(), status: 'open', ...e };
+  if (rec.locked) rec.seal = sealOf(rec);
   a.unshift(rec); save(a); return rec;
 }
 
@@ -62,6 +64,8 @@ export function resultOf(r, exitPrice = r.exit, endTs = r.exitTs ? Date.parse(r.
 const nf = (x, d = 2) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(x);
 export const sgn = (x, d = 2) => (x > 0 ? '+' : x < 0 ? '−' : '') + nf(Math.abs(x), d);
 
+const lockMark = (r) => { const s = checkSeal(r); return s === 'ok' ? ' <span title="Параметры сделки зафиксированы и не менялись">🔒</span>' : s === 'broken' ? ' <span class="bad" title="Параметры сделки изменены после записи">⚠ изменено</span>' : ''; };
+
 export function render(el) {
   const rows = all();
   el.innerHTML = '<tr><th>Дата</th><th>Актив</th><th>Напр.</th><th>Вход</th><th>Стоп</th><th>Тейк</th><th>Светофор</th><th>Статус</th><th>Итог, R</th><th>Результат</th><th>% капитала</th><th></th></tr>' +
@@ -72,6 +76,6 @@ export function render(el) {
       const resCell = res ? `<span class="${cls}" title="${esc(r.exitNote || '')}">${esc(word + sgn(res.net) + ' ' + res.cur)}</span>` : '';
       const pctCell = res && res.pctEquity != null ? `<span class="${cls}">${esc(sgn(res.pctEquity) + ' %')}</span>` : '';
       const act = r.status === 'open' ? `<button class="mini" data-close="${esc(r.id)}">Закрыть</button>` : `<button class="mini" data-fixexit="${esc(r.id)}">Править выход</button>`;
-      return `<tr><td>${esc(String(r.ts).slice(0, 16).replace('T', ' '))}</td><td>${esc(r.symbol)}</td><td>${esc(r.dir)}</td><td>${esc(r.price)}</td><td>${esc((+r.stop).toPrecision(6))}</td><td>${esc((+r.tp).toPrecision(6))}</td><td>${r.lights ? [r.lights.macd, r.lights.ema, r.lights.rsi].map((x) => `<i class="dot ${esc(x)}"></i>`).join('') : ''}</td><td>${esc(r.status)}</td><td>${r.pnlR != null ? esc((+r.pnlR).toFixed(2)) : ''}</td><td>${resCell}</td><td>${pctCell}</td><td>${act}</td></tr>`;
+      return `<tr><td>${esc(String(r.ts).slice(0, 16).replace('T', ' '))}</td><td>${esc(r.symbol)}${lockMark(r)}</td><td>${esc(r.dir)}</td><td>${esc(r.price)}</td><td>${esc((+r.stop).toPrecision(6))}</td><td>${esc((+r.tp).toPrecision(6))}</td><td>${r.lights ? [r.lights.macd, r.lights.ema, r.lights.rsi].map((x) => `<i class="dot ${esc(x)}"></i>`).join('') : ''}</td><td>${esc(r.status)}</td><td>${r.pnlR != null ? esc((+r.pnlR).toFixed(2)) : ''}</td><td>${resCell}</td><td>${pctCell}</td><td>${act}</td></tr>`;
     }).join('');
 }

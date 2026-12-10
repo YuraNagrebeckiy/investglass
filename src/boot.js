@@ -1,6 +1,7 @@
 // Подключает проверку связи, кнопки «Фонды MOEX» и «Металлы» в разделе анализа, карточку актива, точку входа на графике и пометку об источнике данных.
 import './closeform.js';
 import './overview.js';
+import './tradeplan.js';
 import './assetcard.js';
 import './entrymark.js';
 import './netcheck.js';
