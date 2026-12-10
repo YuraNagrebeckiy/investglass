@@ -1,10 +1,20 @@
-const PROXIES = [
+// Публичные прокси видят все запросы и могут подменить ответ, поэтому по умолчанию они выключены.
+// Включаются вручную: localStorage ig_pubproxy = '1'. Основной запасной путь это собственный прокси из config/proxy.json.
+const PUBLIC = [
   (u) => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
   (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
 ];
 export const net = { via: 'напрямую', bad: {}, dead: {}, fails: {} };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const CANCEL = 'cancelled';
+
+const pubOn = () => { try { return localStorage.getItem('ig_pubproxy') === '1'; } catch { return false; } };
+let cfgP = null;
+const ownProxy = () => (cfgP ||= fetch('config/proxy.json', { cache: 'no-store' })
+  .then((r) => (r.ok ? r.json() : null))
+  .then((c) => (c && typeof c.url === 'string' && /^https:\/\/[^/\s]+/.test(c.url) ? c.url.replace(/\/+$/, '') : null))
+  .catch(() => null));
+export const viaOwn = (base, u) => base + '/?url=' + encodeURIComponent(u);
 
 export function reset(host) { delete net.bad[host]; delete net.dead[host]; net.fails[host] = 0; }
 export function mark(host, ok) { if (ok) reset(host); else net.bad[host] = Date.now(); }
@@ -21,7 +31,7 @@ function request(url, ms, ctls) {
     .finally(() => clearTimeout(t));
 }
 
-// Запросы идут не по цепочке, а с небольшим сдвигом: сначала основной адрес, через 0,7 с запасной, затем публичные прокси.
+// Запросы идут не по цепочке, а с небольшим сдвигом: сначала основной адрес, через 0,7 с запасной, затем собственный прокси.
 // Побеждает первый успешный ответ, остальные отменяются. Если адрес не отвечал недавно, ожидание сокращается.
 export async function getJson(url, { timeout = 7000, validate, proxyMs = 8000, alts = [], proxies = true } = {}) {
   const host = new URL(url).host;
@@ -30,7 +40,11 @@ export async function getJson(url, { timeout = 7000, validate, proxyMs = 8000, a
   const ms = slow ? Math.min(timeout, 3500) : timeout, ctls = [];
   let done = false;
   const steps = [url, ...alts].map((u, i) => ({ at: i * 700, name: i ? 'запасной адрес' : 'напрямую', url: u, ms }));
-  if (proxies) PROXIES.forEach((p, i) => steps.push({ at: (slow ? 1000 : 1500) + i * 800, name: 'через прокси ' + (i + 1), url: p(url), ms: slow ? 4000 : proxyMs }));
+  if (proxies) {
+    const own = await ownProxy(), base = slow ? 1000 : 1500, pms = slow ? 4000 : proxyMs;
+    if (own) steps.push({ at: base, name: 'через свой прокси', url: viaOwn(own, url), ms: pms });
+    if (pubOn()) PUBLIC.forEach((p, i) => steps.push({ at: base + (own ? 800 : 0) + i * 800, name: 'через публичный прокси ' + (i + 1) + ' (данные не проверены)', url: p(url), ms: pms }));
+  }
   const runs = steps.map((s) => (async () => {
     if (s.at) await sleep(s.at);
     if (done) { const e = new Error(CANCEL); e.kind = CANCEL; throw e; }
