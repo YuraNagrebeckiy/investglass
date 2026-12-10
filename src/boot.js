@@ -3,6 +3,7 @@ import './closeform.js';
 import './overview.js';
 import './tradeplan.js';
 import './tickernews.js';
+import './reportalert.js';
 import './assetcard.js';
 import './entrymark.js';
 import './netcheck.js';
