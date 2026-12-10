@@ -9,6 +9,9 @@ export const HZ = {
   long: { label: 'Долгосрочно', note: 'от двух недель, свечи 1 день – 1 месяц', stopK: 3, tpK: 7.5, main: ['1d', '1w'], minRR: 1.8, minTfs: 2 },
 };
 
+// Результаты последнего просмотра (до фильтра по свечным фигурам): из них карточка актива берёт полные данные.
+export const lastRun = { results: [], horizon: null };
+
 export const tfList = (hz) => HORIZONS[hz].map(([tf]) => tf);
 
 // Отношение прибыли к риску после комиссий за вход и выход (ставка за сторону, доля от цены).
@@ -62,5 +65,6 @@ export async function runScan(assets, hz, { load, concurrency = 6, onProgress = 
   };
   await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
   out.sort((x, y) => y.score - x.score);
+  lastRun.results = out.slice(); lastRun.horizon = hz;
   return { results: out, stats: { ...stats, cancelled: isCancelled() } };
 }
