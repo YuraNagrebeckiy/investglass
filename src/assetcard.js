@@ -67,7 +67,10 @@ async function fundBlock(r) {
   const res = fundChecks(f, div);
   const dv = div ? `<p>Дивиденды (Мосбиржа): выплат за 5 лет в ${div.years} годах${div.last ? ', последняя отсечка ' + new Date(div.last.t).toLocaleDateString('ru-RU') + ' (' + nf(div.last.v, 2) + ' ₽)' : ''}${div.next ? '; ближайшая отсечка ' + new Date(div.next.t).toLocaleDateString('ru-RU') + ' (' + nf(div.next.v, 2) + ' ₽): цена обычно снижается на размер дивиденда' : ''}.</p>` : `<p class="hint">Дивиденды с Мосбиржи не загрузились${err ? ': ' + esc(err) : ''}.</p>`;
   const list = res.checks.length ? `<ul>${res.checks.map((c) => `<li><i class="dot ${c.status === 'g' ? 'green' : c.status === 'r' ? 'red' : 'yellow'}"></i> <b>${esc(c.name)}:</b> ${esc(c.text)}</li>`).join('')}</ul>` : '';
-  const src = f ? `<p class="hint">Показатели из файла, обновлено ${esc(f.updated || '—')}${f.period ? ', период ' + esc(f.period) : ''}${f.source ? ', источник: ' + esc(f.source) : ''}.</p>` : '<p class="hint">Показателей отчётности (P/E, долг, выручка) для этой бумаги в файле данных пока нет, оценка построена только по дивидендам.</p>';
+  const stale = f && f.published && Date.now() - Date.parse(f.published) > 135 * 864e5;
+  const links = f && Array.isArray(f.sources) ? f.sources.filter((s) => /^https:\/\//.test(s.url)).map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>`).join('; ') : '';
+  const notes = f && f.notes ? `<p>${esc(f.notes)}</p>` : '';
+  const src = f ? `${notes}<p class="hint">Показатели внесены вручную ${esc(f.updated || '—')}${f.period ? ', отчёт: ' + esc(f.period) : ''}${f.published ? ', опубликован ' + esc(f.published) : ''}${stale ? '. Отчёту больше 4,5 месяцев: мог выйти новый' : ''}.${links ? ' Источники: ' + links + '.' : ''} Проверьте цифры по отчёту компании.</p>` : '<p class="hint">Показателей отчётности (P/E, долг, выручка) для этой бумаги в файле данных пока нет, оценка построена только по дивидендам.</p>';
   const rec = { g: 'Фундаментальные показатели скорее поддерживают покупку.', y: 'Фундаментальная картина смешанная: она не мешает сделке, но и не усиливает её.', r: 'Фундаментальные показатели скорее против покупки: возможны ограничения по объёму и более короткий срок.', n: 'Данных для оценки недостаточно.' }[res.verdict];
   return { status: res.verdict, html: `<h3>Фундаментальный анализ</h3>${dv}${list}${src}<p><b>Рекомендация:</b> ${rec}</p>` };
 }
@@ -81,7 +84,7 @@ export async function cardHtml(r) {
   const risks = d ? `<h3>Риски</h3><p>${esc(d.r)}</p>` : '';
   const votes = [['Технический анализ', 'g'], ['Свечной анализ', cd.status], ['Фундаментальный анализ', fd.status]];
   const pro = votes.filter((v) => v[1] === 'g').length, con = votes.filter((v) => v[1] === 'r').length;
-  const sum = `<h3>Итоговая картина</h3><ul>${votes.map(([n, s]) => `<li>${esc(n)}: ${s === 'g' ? 'за сделку' : s === 'r' ? 'против' : s === 'n' ? 'нет данных' : 'нейтрально'}</li>`).join('')}</ul><p>«За»: ${pro}, «против»: ${con}. ${con ? 'Есть аргументы против: перед входом взвесьте их.' : 'Явных аргументов против нет, но риск остаётся: нужен стоп.'} Решение принимаете вы. Расчёт на вашу сумму и запись в журнал появятся на следующем этапе.</p><p class="hint">Справка и расчёты по правилам, не гарантия прибыли и не инвестиционная рекомендация. Новости по бумаге и актуальную отчётность проверьте отдельно.</p>`;
+  const sum = `<h3>Итоговая картина</h3><ul>${votes.map(([n, s]) => `<li>${esc(n)}: ${s === 'g' ? 'за сделку' : s === 'r' ? 'против' : s === 'n' ? 'нет данных' : 'нейтрально'}</li>`).join('')}</ul><p>«За»: ${pro}, «против»: ${con}. ${con ? 'Есть аргументы против: перед входом взвесьте их.' : 'Явных аргументов против нет, но риск остаётся: нужен стоп.'} Решение принимаете вы. Расчёт на вашу сумму и запись в журнал — в блоке ниже.</p><p class="hint">Справка и расчёты по правилам, не гарантия прибыли и не инвестиционная рекомендация. Новости по бумаге и актуальную отчётность проверьте отдельно.</p>`;
   return `<div class="card-og">${head}${about}${techBlock(r)}${cd.html}${fd.html}${risks}${sum}</div>`;
 }
 

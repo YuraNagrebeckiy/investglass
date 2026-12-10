@@ -1,0 +1,59 @@
+{
+ "updated": "2026-12-10",
+ "source": "сообщения компаний и публикации СМИ, ссылки у каждой бумаги; цифры внесены вручную",
+ "note": "Показатели отчётности по МСФО за последний опубликованный период. P/E не указан: он зависит от текущей цены и числа акций, поэтому пока не внесён. Цифры переносятся вручную, при расхождении верьте отчёту компании.",
+ "items": {
+  "SBER": {
+   "period": "9 месяцев 2026, МСФО",
+   "published": "2026-10-27",
+   "profitGrowth": 17.0,
+   "roe": 24.0,
+   "notes": "Чистая прибыль 1 529,9 млрд ₽ (+17,0 % г/г), ROE 24,0 %, чистая процентная маржа 6,6 %.",
+   "sources": [
+    {
+     "title": "Сбер: результаты по МСФО за 9 месяцев 2026",
+     "url": "https://www.sberbank.ru/ru/sberpress/all/article?newsID=82812c67-6834-41db-a137-a71b465535ef&blockID=1303&regionID=66&lang=ru&type=NEWS"
+    },
+    {
+     "title": "АТОН: обзор результатов за 3 кв. 2026",
+     "url": "https://www.aton.ru/ideas/sber_obzor_rezultatov_po_msfo_za_tretiy_kvartal_2026_goda/"
+    }
+   ]
+  },
+  "GAZP": {
+   "period": "9 месяцев 2026, МСФО",
+   "published": "2026-11-27",
+   "ndEbitda": 1.76,
+   "revGrowth": 10,
+   "profitGrowth": -1,
+   "notes": "Выручка 7,878 трлн ₽ (+10 %), EBITDA 2,926 трлн ₽ (+34 %), чистая прибыль 1,11 трлн ₽ (−1 %), чистый долг 6,455 трлн ₽. Результаты за 3 квартал оказались ниже прогнозов аналитиков.",
+   "sources": [
+    {
+     "title": "Forbes: EBITDA и прибыль «Газпрома» за III квартал",
+     "url": "https://www.forbes.ru/investicii/573360-ebitda-i-pribyl-gazproma-po-msfo-za-iii-kvartal-okazalis-nize-prognozov"
+    },
+    {
+     "title": "Финверсия: чистая прибыль «Газпрома» за 9 месяцев",
+     "url": "https://www.finversia.ru/news/markets/chistaya-pribyl-gazproma-po-msfo-za-9-mesyatsev-snizilas-na-1-do-1-11-trln-rublei-183440"
+    }
+   ]
+  },
+  "LKOH": {
+   "period": "1 полугодие 2026, МСФО",
+   "published": "2026-08-28",
+   "revGrowth": 8,
+   "profitGrowth": 50,
+   "notes": "Выручка 2,059 трлн ₽ (+8 %), операционная прибыль 610,9 млрд ₽, чистая прибыль акционеров 430,9 млрд ₽ (+50 %). Рост прибыли связан не только с операциями: сказались меньшие курсовые убытки и снижение эффективной ставки налога.",
+   "sources": [
+    {
+     "title": "Forbes: «Лукойл» за 1 полугодие 2026",
+     "url": "https://www.forbes.ru/investicii/567483-lukojl-uvelicil-cistuu-pribyl-v-1-5-raza-v-pervom-polugodii-2026-goda"
+    },
+    {
+     "title": "Нефтегаз.ру: отчётность ЛУКОЙЛа за 1 полугодие",
+     "url": "https://neftegaz.ru/news/companies/934525-bez-lig-chistaya-pribyl-lukoyla-po-msfo-v-1-m-polugodii-2026-g-vyrosla-v-1-5-raza/"
+    }
+   ]
+  }
+ }
+}

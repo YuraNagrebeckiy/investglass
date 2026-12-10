@@ -14,6 +14,7 @@ export function divStats(rows, price, now = Date.now()) {
 export function fundChecks(f, div) {
   const checks = [], add = (name, status, text) => checks.push({ name, status, text });
   const pe = f ? num(f.pe) : null, med = f ? num(f.peMedian) : null, nd = f ? num(f.ndEbitda) : null, rg = f ? num(f.revGrowth) : null;
+  const pg = f ? num(f.profitGrowth) : null, roe = f ? num(f.roe) : null;
   if (pe !== null) {
     if (pe <= 0) add('P/E', 'r', 'Компания убыточна: P/E не имеет смысла.');
     else if (med !== null && pe <= med * 0.9) add('P/E', 'g', `P/E ${pe} ниже медианы за годы (${med}): оценка скромнее обычной.`);
@@ -30,6 +31,16 @@ export function fundChecks(f, div) {
     if (rg > 5) add('Рост выручки', 'g', `Выручка выросла на ${rg} % за последний год.`);
     else if (rg >= -5) add('Рост выручки', 'y', `Выручка изменилась на ${rg} %: заметного роста нет.`);
     else add('Рост выручки', 'r', `Выручка снизилась на ${Math.abs(rg)} %.`);
+  }
+  if (pg !== null) {
+    if (pg > 10) add('Рост чистой прибыли', 'g', `Чистая прибыль выросла на ${pg} % к тому же периоду прошлого года (порог роста 10).`);
+    else if (pg >= -10) add('Рост чистой прибыли', 'y', `Чистая прибыль изменилась на ${pg} % к тому же периоду прошлого года.`);
+    else add('Рост чистой прибыли', 'r', `Чистая прибыль снизилась на ${Math.abs(pg)} % к тому же периоду прошлого года.`);
+  }
+  if (roe !== null) {
+    if (roe >= 15) add('Рентабельность капитала (ROE)', 'g', `ROE ${roe} %: высокая (порог 15).`);
+    else if (roe >= 8) add('Рентабельность капитала (ROE)', 'y', `ROE ${roe} %: средняя (от 8 до 15).`);
+    else add('Рентабельность капитала (ROE)', 'r', `ROE ${roe} %: низкая (ниже 8).`);
   }
   if (div && div.yieldPct !== null) {
     if (div.yieldPct >= 8) add('Дивиденды', 'g', `Доходность за 12 месяцев около ${div.yieldPct.toFixed(1)} %: высокая.`);
