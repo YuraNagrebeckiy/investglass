@@ -5,6 +5,7 @@ import { corrByTime } from './engine/stats.js';
 import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
 import * as journal from './journal.js';
+import { esc } from './util/esc.js';
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -54,7 +55,7 @@ function render() {
   else if (S.view === 'short') v = [...rows].sort((a, b) => rank(b.res.short) - rank(a.res.short)).slice(0, 30);
   else if (S.view === 'fav') v = S.list.filter((a) => S.favs.has(key(a)));
   $('scanTbl').innerHTML = '<tr><th></th><th>Актив</th><th>Цена</th><th>24ч %</th><th>RSI</th><th>ATR %</th><th>Long</th><th>Short</th></tr>' +
-    v.map((a) => `<tr data-id="${a.id}"><td><button class="star ${S.favs.has(key(a)) ? 'on' : ''}" data-fav="${a.id}">★</button></td><td>${a.name}</td><td>${fx(a.price)}</td><td class="${a.chg24 >= 0 ? 'good' : 'bad'}">${(a.chg24 || 0).toFixed(2)}</td><td>${a.res ? fx(a.res.rsi) : '—'}</td><td>${a.res ? a.res.atrPct.toFixed(2) : '—'}</td><td>${a.res ? dots(a.res.long) : ''}</td><td>${a.res ? dots(a.res.short) : ''}</td></tr>`).join('');
+    v.map((a) => `<tr data-id="${esc(a.id)}"><td><button class="star ${S.favs.has(key(a)) ? 'on' : ''}" data-fav="${esc(a.id)}">★</button></td><td>${esc(a.name)}</td><td>${fx(a.price)}</td><td class="${a.chg24 >= 0 ? 'good' : 'bad'}">${(a.chg24 || 0).toFixed(2)}</td><td>${a.res ? fx(a.res.rsi) : '—'}</td><td>${a.res ? a.res.atrPct.toFixed(2) : '—'}</td><td>${a.res ? dots(a.res.long) : ''}</td><td>${a.res ? dots(a.res.short) : ''}</td></tr>`).join('');
 }
 
 async function scan() {
@@ -107,7 +108,7 @@ function feeRate() {
 function refresh() {
   const { a, dir } = S.cur, C = P[S.market];
   const ev = evalCur(), last = a.full[S.cur.tf].at(-1);
-  const rows = Object.entries(ev.detail).map(([tf, L]) => `<tr><td>${tf}</td><td><i class="dot ${L.macd}"></i></td><td><i class="dot ${L.ema}"></i></td><td><i class="dot ${L.rsi}"></i> ${fx(L.rsiValue)}</td><td>${fx(L.atr)}</td></tr>`).join('');
+  const rows = Object.entries(ev.detail).map(([tf, L]) => `<tr><td>${esc(tf)}</td><td><i class="dot ${L.macd}"></i></td><td><i class="dot ${L.ema}"></i></td><td><i class="dot ${L.rsi}"></i> ${fx(L.rsiValue)}</td><td>${fx(L.atr)}</td></tr>`).join('');
   const crypto = S.market === 'crypto';
   const plan = riskPlan({ direction: dir, entry: last.c, atr: ev.atr, equity: num('pEq'), riskPct: num('pRisk'), stopK: num('pStop'), tpK: num('pTp'), leverage: crypto ? num('pLev') || 1 : 1, feeRate: feeRate(), instrument: crypto ? $('pInst').value : 'spot', fundingRate8h: crypto ? S.fees.crypto.okx.fundingRate8h : 0, borrowDaily: crypto ? S.fees.crypto.okx.borrowDailyUSDT : 0, holdHours: num('pHold') });
   const atrPct = (ev.atr / last.c) * 100;
@@ -118,9 +119,9 @@ function refresh() {
   let verdict = ev.overall;
   if (verdict === 'green' && reasons.length) verdict = 'yellow';
   const txt = { green: 'Зелёный: условия для входа выполнены', yellow: 'Жёлтый: не торопиться', red: 'Красный: не лезть' }[verdict];
-  $('shLights').innerHTML = `<div class="verdict ${verdict}">${txt}</div><table class="mini-t"><tr><th>΢Φ</th><th>MACD</th><th>EMA</th><th>RSI</th><th>ATR</th></tr>${rows}</table>${reasons.length ? '<ul class="why">' + reasons.map((r) => `<li>${r}</li>`).join('') + '</ul>' : ''}`;
+  $('shLights').innerHTML = `<div class="verdict ${verdict}">${txt}</div><table class="mini-t"><tr><th>΢Φ</th><th>MACD</th><th>EMA</th><th>RSI</th><th>ATR</th></tr>${rows}</table>${reasons.length ? '<ul class="why">' + reasons.map((r) => `<li>${esc(r)}</li>`).join('') + '</ul>' : ''}`;
   const items = [['Вход', fx(last.c)], ['Стоп', fx(plan.stop)], ['Тейк', fx(plan.tp)], ['Объём', fx(plan.qty)], ['Позиция, ' + C.cur, fx(plan.notional)], ['Убыток по стопу', fx(plan.lossNet)], ['Прибыль по тейку', fx(plan.rewardNet)], ['R:R после затрат', plan.rrNet.toFixed(2)], ['Безубыток', fx(plan.breakeven)]];
-  $('shPlan').innerHTML = items.map(([t, v]) => `<div class="k"><small>${t}</small><b>${v}</b></div>`).join('') + (plan.capped ? '<p class="warn">Размер ограничен капиталом и плечом.</p>' : '');
+  $('shPlan').innerHTML = items.map(([t, v]) => `<div class="k"><small>${esc(t)}</small><b>${v}</b></div>`).join('') + (plan.capped ? '<p class="warn">Размер ограничен капиталом и плечом.</p>' : '');
   S.cur.last = { ev, plan, verdict, price: last.c };
   if (S.cur.prev && S.cur.prev !== 'green' && verdict === 'green') beep(990);
   S.cur.prev = verdict;
@@ -164,7 +165,7 @@ async function related(a) {
     const bench = S.market === 'crypto' ? (S.list.find((x) => x.id === 'BTC-USDT')?.byTf?.['1d'] || await okx.candles('BTC-USDT', '1d')) : await moex.benchmark();
     const rows = S.list.filter((x) => x.id !== a.id && x.byTf?.['1d']).map((x) => ({ n: x.name, c: corrByTime(mine, x.byTf['1d']) })).filter((x) => Number.isFinite(x.c)).sort((p, q) => q.c - p.c);
     const cb = corrByTime(mine, bench);
-    el.innerHTML = `<p>С ${S.market === 'crypto' ? 'BTC' : 'индексом IMOEX'}: <b>${fx(cb)}</b> (дневные доходности)</p>` + (rows.length ? `<p>Движутся вместе: ${rows.slice(0, 3).map((x) => `${x.n} ${x.c.toFixed(2)}`).join(', ')}</p><p>Противоположно: ${rows.slice(-2).map((x) => `${x.n} ${x.c.toFixed(2)}`).join(', ')}</p>` : '<p class="hint">Запустите «Проанализировать всё», чтобы увидеть связи с другими активами.</p>');
+    el.innerHTML = `<p>С ${S.market === 'crypto' ? 'BTC' : 'индексом IMOEX'}: <b>${fx(cb)}</b> (дневные доходности)</p>` + (rows.length ? `<p>Движутся вместе: ${rows.slice(0, 3).map((x) => `${esc(x.n)} ${x.c.toFixed(2)}`).join(', ')}</p><p>Противоположно: ${rows.slice(-2).map((x) => `${esc(x.n)} ${x.c.toFixed(2)}`).join(', ')}</p>` : '<p class="hint">Запустите «Проанализировать всё», чтобы увидеть связи с другими активами.</p>');
   } catch { el.innerHTML = '<p class="hint">Не удалось посчитать связи.</p>'; }
 }
 
@@ -172,12 +173,13 @@ async function openSheet(a) {
   const C = P[S.market], sh = $('sheet');
   sh.hidden = false; sh.innerHTML = '<div class="panel"><p>Загрузка…</p></div>';
   a.full = {};
-  try { for (const tf of C.detail) a.full[tf] = await C.candles(a.id, tf); await ensureLib(); } catch (e) { sh.innerHTML = `<div class="panel"><p>Ошибка загрузки: ${e.message}</p><button class="btn" id="shClose">Закрыть</button></div>`; $('shClose').onclick = closeSheet; return; }
+  try { for (const tf of C.detail) a.full[tf] = await C.candles(a.id, tf); await ensureLib(); } catch (e) { sh.innerHTML = `<div class="panel"><p>Ошибка загрузки: ${esc(e.message)}</p><button class="btn" id="shClose">Закрыть</button></div>`; $('shClose').onclick = closeSheet; return; }
   S.cur = { a, dir: 'long', tf: S.market === 'crypto' ? '1h' : '1d', prev: null };
   const crypto = S.market === 'crypto';
-  const exOpts = crypto && S.fees ? Object.entries(S.fees.crypto).map(([k, v]) => `<option value="${k}">${v.name || k}</option>`).join('') : '<option value="okx">OKX</option>';
-  const brk = !crypto ? `<label>Брокер<select id="pBrk">${S.fees.brokers.map((b) => `<option value="${b.id}">${b.name}</option>`).join('')}</select></label>` : `<label>Биржа (комиссии)<select id="pEx">${exOpts}</select></label><div class="two"><label>Рынок<select id="pInst"><option value="spot">Спот / маржа</option><option value="swap">Своп</option></select></label><label>Заявка<select id="pOrd"><option value="taker">Taker</option><option value="maker">Maker</option></select></label></div><label>Плечо<input id="pLev" type="number" value="1" step="0.5"></label>`;
-  sh.innerHTML = `<div class="panel"><div class="sh-head"><div><h2>${a.name} <small>${fx(a.price)} ${C.cur}</small></h2><span id="shLive" class="hint"></span></div><div><button class="star ${S.favs.has(key(a)) ? 'on' : ''}" id="shFav">★</button><button class="mini" id="shClose">Закрыть</button></div></div>
+  const exOpts = crypto && S.fees ? Object.entries(S.fees.crypto).map(([k, v]) => `<option value="${esc(k)}">${esc(v.name || k)}</option>`).join('') : '<option value="okx">OKX</option>';
+  const brk = !crypto ? `<label>Брокер<select id="pBrk">${S.fees.brokers.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}</select></label>` : `<label>Биржа (комиссии)<select id="pEx">${exOpts}</select></label><div class="two"><label>Рынок<select id="pInst"><option value="spot">Спот / маржа</option><option value="swap">Своп</option></select></label><label>Заявка<select id="pOrd"><option value="taker">Taker</option><option value="maker">Maker</option></select></label></div><label>Плечо<input id="pLev" type="number" value="1" step="0.5"></label>`;
+  const links = (crypto ? [[`Google News`, `https://news.google.com/search?q=${encodeURIComponent(a.name)}%20crypto`], [`Торговля на OKX`, `https://www.okx.com/trade-spot/${encodeURIComponent(String(a.id).toLowerCase())}`]] : [[`Форум smart-lab`, `https://smart-lab.ru/forum/${encodeURIComponent(a.id)}/`], [`Карточка MOEX`, `https://www.moex.com/ru/issue.aspx?code=${encodeURIComponent(a.id)}`], [`Google News`, `https://news.google.com/search?q=${encodeURIComponent(a.name + ' акции')}&hl=ru`]]).map(([t, u]) => `<li><a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a></li>`).join('');
+  sh.innerHTML = `<div class="panel"><div class="sh-head"><div><h2>${esc(a.name)} <small>${fx(a.price)} ${C.cur}</small></h2><span id="shLive" class="hint"></span></div><div><button class="star ${S.favs.has(key(a)) ? 'on' : ''}" id="shFav">★</button><button class="mini" id="shClose">Закрыть</button></div></div>
   <div class="sh-grid"><div>
    <div class="seg" id="shDir"><button data-d="long" class="on">Long</button><button data-d="short">Short</button></div>
    <div class="seg" id="shTf">${C.detail.map((t) => `<button data-t="${t}" class="${t === S.cur.tf ? 'on' : ''}">${t}</button>`).join('')}</div>
@@ -190,7 +192,7 @@ async function openSheet(a) {
    <div id="shPlan" class="kpis"></div>
    <div class="row"><button class="btn" id="shEnter">Записать вход в журнал</button><button class="btn ghost" id="shSnd">${S.sound ? 'Звук: вкл' : 'Звук: выкл'}</button></div>
   </div><aside><h3>На что смотреть</h3><p>${hint(a)}</p><h3>Связи</h3><div id="shRel"><p class="hint">Считаю…</p></div>
-   <h3>Новости</h3><ul class="links">${(crypto ? [[`Google News`, `https://news.google.com/search?q=${a.name}%20crypto`], [`Торговля на OKX`, `https://www.okx.com/trade-spot/${a.id.toLowerCase()}`]] : [[`Форум smart-lab`, `https://smart-lab.ru/forum/${a.id}/`], [`Карточка MOEX`, `https://www.moex.com/ru/issue.aspx?code=${a.id}`], [`Google News`, `https://news.google.com/search?q=${a.name}%20акции&hl=ru`]]).map(([t, u]) => `<li><a href="${u}" target="_blank" rel="noopener">${t}</a></li>`).join('')}</ul><p class="hint">Автоматическая лента новостей появится на следующем этапе.</p></aside></div></div>`;
+   <h3>Новости</h3><ul class="links">${links}</ul><p class="hint">Автоматическая лента новостей появится на следующем этапе.</p></aside></div></div>`;
   $('shClose').onclick = closeSheet;
   $('shFav').onclick = () => { toggleFav(a); $('shFav').classList.toggle('on'); };
   $('shDir').onclick = (e) => { const d = e.target.dataset.d; if (!d) return; S.cur.dir = d; S.cur.prev = null; [...$('shDir').children].forEach((b) => b.classList.toggle('on', b.dataset.d === d)); refresh(); };
