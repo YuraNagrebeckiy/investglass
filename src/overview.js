@@ -3,6 +3,7 @@
 import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
 import { HZ, runScan } from './engine/scan.js';
+import { gateResults } from './engine/gate.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -79,6 +80,7 @@ async function start(hz, allowShort) {
   shell(`<h2 style="margin:0 0 8px">${esc(HZ[hz].label)}: идёт анализ</h2><div id="ogProg" class="hint">Собираю список активов…</div><div style="height:8px;background:var(--field,#ddd);border-radius:6px;margin:8px 0"><div id="ogBar" style="height:8px;width:0;background:var(--info,#4A6B88);border-radius:6px"></div></div><button class="btn sm ghost" id="ogStop">Остановить</button>`);
   $('ogStop').onclick = () => { cancelled = true; $('ogProg').textContent = 'Останавливаю…'; };
   const t0 = Date.now();
+  okx.state.sheet = false; okx.state.binance = false; if (moex.usedSnapshot) moex.usedSnapshot.sheet = false;
   let assets = [];
   try { assets = await universe((m) => notes.push(m)); } catch (e) { notes.push(e.message); }
   if (!assets.length) { shell(`<h2>Нет данных</h2><p>Не удалось собрать список активов.</p><p class="hint">${notes.map(esc).join('<br>')}</p><button class="btn sm" id="ogBack">Назад</button>`); $('ogBack').onclick = chooseHorizon; return; }
@@ -93,17 +95,20 @@ async function start(hz, allowShort) {
   });
   if (!$('ogOv')) return;
   const results = await withPatterns(res.results);
-  state = { hz, results, stats: res.stats, notes, filter: 'all', short: allowShort };
+  const quality = await fetch('data/quality.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const gate = gateResults(results, quality, { cryptoCopy: okx.state.sheet, moexCopy: !!(moex.usedSnapshot && moex.usedSnapshot.sheet) });
+  state = { hz, results: gate.results, stats: res.stats, notes, gate: gate.notes, filter: 'all', short: allowShort };
   showResults();
 }
 
 function showResults() {
-  const { hz, results, stats, notes } = state;
+  const { hz, results, stats, notes, gate } = state;
   const rows = results.filter((r) => state.filter === 'all' || r.market === state.filter);
   const dots = (l) => ['macd', 'ema', 'rsi'].map((k) => `<i class="dot ${esc(l[k])}"></i>`).join('');
   const markets = ['all', ...new Set(results.map((r) => r.market))];
   shell(`<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">${esc(HZ[hz].label)}: найдено ${rows.length}</h2><div><button class="mini" id="ogAgain">Другой горизонт</button> <button class="mini" id="ogX">Закрыть</button></div></div>
   <p class="hint">Просмотрено ${stats.done} из ${stats.total}${stats.cancelled ? ' (остановлено)' : ''}, без данных ${stats.noData}. Показаны только активы, где MACD, EMA и RSI согласны на всех таймфреймах горизонта, старший тренд не против, нет противоположной свечной фигуры на последней свече, а прибыль к риску после комиссий не ниже ${HZ[hz].minRR}.${notes.length ? ' Не загрузилось: ' + notes.map(esc).join('; ') + '.' : ''}</p>
+  ${gate && gate.length ? `<p class="hint"><b>Свежесть данных.</b> ${gate.map(esc).join(' ')}</p>` : ''}
   <div class="seg" id="ogF">${markets.map((m) => `<button data-m="${m}" class="${m === state.filter ? 'on' : ''}">${m === 'all' ? 'Все' : MARKET[m]}</button>`).join('')}</div>
   ${rows.length ? `<div class="scroll"><table id="ogT"><tr><th>Актив</th><th>Рынок</th><th>Напр.</th><th>Цена</th><th>Согласие</th><th>Светофор</th><th>ATR, %</th><th>Стоп</th><th>Цель</th><th>R:R чистый</th></tr>${rows.map((r, i) => `<tr data-i="${results.indexOf(r)}" style="cursor:pointer"><td><b>${esc(r.name)}</b></td><td>${MARKET[r.market]}</td><td>${r.dir === 'long' ? 'Long' : 'Short' + (r.needMargin ? ' (маржа)' : '')}</td><td>${px(r.price)}</td><td>${nf(r.consensus * 100, 0)} %</td><td>${dots(r.lights)}</td><td>${nf(r.atrPct, 2)}</td><td>${px(r.stop)}</td><td>${px(r.tp)}</td><td>${nf(r.rr, 2)}</td></tr>`).join('')}</table></div>` : '<p>Сейчас нет активов, которые проходят все проверки на этом горизонте. Это нормальный результат: рынок не всегда даёт чёткие входы.</p>'}
   <div id="ogD"></div><p class="hint">Нажмите на строку, чтобы увидеть детали. Результат не гарантирует прибыль и не является инвестиционной рекомендацией.</p>`);
