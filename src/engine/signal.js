@@ -17,6 +17,16 @@ const toLight = (s) => (s >= 0.5 ? 'green' : s <= -0.25 ? 'red' : 'yellow');
 // Минимум свечей, при котором MACD (35), RSI, ATR и вторая EMA считаются полностью.
 export const minBars = (preset = PRESETS.stocks) => Math.max(35, (preset.emaSet && preset.emaSet[1]) || 0);
 
+// Относительный объём: объём предпоследней свечи к среднему объёму 20 свечей перед ней. Предпоследняя точно завершена,
+// а последняя у Мосбиржи может ещё формироваться и давала бы заниженный объём. Если объёмов нет (валюта, часть копий), результат NaN.
+export function volumeRatio(candles) {
+  const v = candles.map((x) => +x.v), n = v.length;
+  if (n < 12) return NaN;
+  const cur = v[n - 2], prev = v.slice(Math.max(0, n - 22), n - 2).filter((x) => Number.isFinite(x) && x > 0);
+  if (!(cur > 0) || prev.length < 10) return NaN;
+  return cur / (prev.reduce((s, x) => s + x, 0) / prev.length);
+}
+
 export function lights(candles, dir, preset = PRESETS.stocks) {
   const c = candles.map((x) => x.c), h = candles.map((x) => x.h), l = candles.map((x) => x.l);
   const d = dir === 'short' ? -1 : 1;
@@ -39,12 +49,13 @@ export function lights(candles, dir, preset = PRESETS.stocks) {
     else if (px * d > E2 * d) emaL = 'yellow';
     rsiL = rv >= 45 && rv <= 65 ? 'green' : (rv > 65 && rv <= preset.rsiOver) || (rv >= 40 && rv < 45) ? 'yellow' : 'red';
   }
-  return { macd: macdL, ema: emaL, rsi: rsiL, price: px, atr: A, rsiValue: R };
+  const volRatio = volumeRatio(candles);
+  return { macd: macdL, ema: emaL, rsi: rsiL, price: px, atr: A, rsiValue: R, volRatio };
 }
 
 export function evaluate(byTf, dir, horizon = 'mid', preset = PRESETS.stocks) {
   const agg = { macd: 0, ema: 0, rsi: 0 };
-  let wsum = 0, atrRef = NaN, price = NaN;
+  let wsum = 0, atrRef = NaN, price = NaN, volSum = 0, volW = 0;
   const detail = {};
   const need = minBars(preset);
   for (const [tf, wt] of HORIZONS[horizon]) {
@@ -52,6 +63,7 @@ export function evaluate(byTf, dir, horizon = 'mid', preset = PRESETS.stocks) {
     const L = lights(byTf[tf], dir, preset);
     detail[tf] = L; wsum += wt;
     for (const k of ['macd', 'ema', 'rsi']) agg[k] += LIGHT[L[k]] * wt;
+    if (Number.isFinite(L.volRatio)) { volSum += L.volRatio * wt; volW += wt; }
     atrRef = L.atr; price = L.price;
   }
   if (!wsum) return { overall: 'red', indicators: {}, detail, reason: 'нет данных' };
@@ -60,5 +72,5 @@ export function evaluate(byTf, dir, horizon = 'mid', preset = PRESETS.stocks) {
   const vals = Object.values(indicators);
   const overall = vals.every((x) => x === 'green') ? 'green' : vals.some((x) => x === 'red') ? 'red' : 'yellow';
   const score = Object.values(agg).reduce((s, x) => s + x, 0) / (3 * wsum);
-  return { overall, indicators, detail, consensus: score, atr: atrRef, price };
+  return { overall, indicators, detail, consensus: score, atr: atrRef, price, volRatio: volW ? volSum / volW : NaN };
 }

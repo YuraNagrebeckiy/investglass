@@ -9,6 +9,10 @@ export const HZ = {
   long: { label: 'Долгосрочно', note: 'от двух недель, свечи 1 день – 1 месяц', stopK: 3, tpK: 7.5, main: ['1d', '1w'], minRR: 1.8, minTfs: 2 },
 };
 
+// Минимальный относительный объём (завершённая свеча к среднему за 20 свечей): ниже сигнал считается неподтверждённым объёмом и не показывается.
+// Если объёмов в данных нет (валюта, часть копий), проверка не применяется.
+export const MIN_VOL_RATIO = 0.5;
+
 // Результаты последнего просмотра (до фильтра по свечным фигурам): из них карточка актива берёт полные данные.
 export const lastRun = { results: [], horizon: null };
 
@@ -35,6 +39,7 @@ export function judge(a, byTf, hz, o = {}) {
     if (used.length < cfg.minTfs) continue;
     const top = ev.detail[used[used.length - 1]];
     if (top && top.ema === 'red') continue;
+    if (Number.isFinite(ev.volRatio) && ev.volRatio < MIN_VOL_RATIO) continue;
     const price = Number.isFinite(+a.price) && +a.price > 0 ? +a.price : ev.price, atr = ev.atr;
     if (!(price > 0) || !(atr > 0)) continue;
     const rr = netRR(price, atr, cfg.stopK, cfg.tpK, a.fee ?? 0.001);
@@ -43,7 +48,7 @@ export function judge(a, byTf, hz, o = {}) {
     const mainTf = cfg.main.find((t) => byTf[t] && byTf[t].length) || used[0];
     return {
       id: a.id, name: a.name, market: a.market, dir, needMargin: dir === 'short' && (a.market === 'stock' || a.market === 'fund' || a.market === 'metal'),
-      price, atr, atrPct: (atr / price) * 100, consensus: ev.consensus, lights: ev.indicators, detail: ev.detail, tfs: used,
+      price, atr, atrPct: (atr / price) * 100, consensus: ev.consensus, lights: ev.indicators, detail: ev.detail, tfs: used, volRatio: Number.isFinite(ev.volRatio) ? ev.volRatio : null,
       stop: price - d * cfg.stopK * atr, tp: price + d * cfg.tpK * atr, rr, fee: a.fee ?? 0.001, mainTf, main: byTf[mainTf] || [], byTf, horizon: hz,
       score: ev.consensus * Math.min(rr, 4),
     };
