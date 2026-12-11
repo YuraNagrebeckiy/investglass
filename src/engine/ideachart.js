@@ -1,0 +1,63 @@
+// График идеи: свечи, скользящие средние, уровни поддержки и сопротивления, вход, стоп, тейк, зоны прибыли и риска и предполагаемое движение цены.
+// Рисуется как SVG, листается и масштабируется снаружи через параметры show и offset. Предполагаемое движение это сценарий идеи, а не прогноз.
+import { ema } from './svgchart.js';
+const UP = '#2ea043', DN = '#f85149', BLUE = '#4c8dff', ORANGE = '#f0a030', GREY = '#8b949e';
+const lab = (x) => { const a = Math.abs(x); return a >= 1000 ? x.toFixed(0) : a >= 100 ? x.toFixed(1) : a >= 1 ? x.toFixed(2) : x.toPrecision(3); };
+const r1 = (x) => Number(x.toFixed(1));
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// o: { candles, dir: 'long'|'short', entry, stop, tp, sr: { supports: [{p}], resistances: [{p}] }, show, offset, future, ema: [12, 26], w, h, xlabel, title }
+export function ideaChart(o) {
+  const all = o.candles || [];
+  if (all.length < 2) return '';
+  const show = Math.max(5, Math.min(o.show || 80, all.length)), offset = Math.max(0, Math.min(o.offset || 0, all.length - show));
+  const end = all.length - offset, s0 = end - show, cs = all.slice(s0, end), n = cs.length, atEnd = offset === 0;
+  const W = o.w || 720, H = o.h || 340, padL = 6, padR = 80, padT = 26, padB = 20, plotH = H - padT - padB;
+  const future = atEnd ? Math.max(0, o.future ?? 26) : 0, slots = n + future, step = (W - padL - padR) / slots;
+  const X = (i) => padL + (i + 0.5) * step, long = o.dir !== 'short', col = long ? UP : DN;
+  const lv = [['Вход', o.entry, GREY], ['Стоп', o.stop, DN], ['Тейк', o.tp, UP]].filter((x) => Number.isFinite(x[1]));
+  let lo = Math.min(...cs.map((c) => c.l), ...lv.map((x) => x[1])), hi = Math.max(...cs.map((c) => c.h), ...lv.map((x) => x[1]));
+  if (!(hi > lo)) hi = lo + 1;
+  const span = hi - lo, inView = (p) => p > lo - span * 0.1 && p < hi + span * 0.1;
+  const sr = [];
+  ((o.sr && o.sr.supports) || []).forEach((l, i) => inView(l.p) && sr.push({ p: l.p, text: 'П' + (i + 1), color: '#3fb950' }));
+  ((o.sr && o.sr.resistances) || []).forEach((l, i) => inView(l.p) && sr.push({ p: l.p, text: 'С' + (i + 1), color: '#e5534b' }));
+  const m = span * 0.06; lo -= m; hi += m;
+  const Y = (v) => padT + ((hi - v) / (hi - lo)) * plotH, bw = Math.max(1.5, Math.min(12, step * 0.6)), xr = W - padR, out = [];
+  [0.2, 0.4, 0.6, 0.8].forEach((f) => { const v = lo + (hi - lo) * f; out.push(`<line x1="${padL}" x2="${xr}" y1="${r1(Y(v))}" y2="${r1(Y(v))}" stroke="currentColor" opacity=".1"/>`); });
+  const lx = X(n - 1);
+  if (atEnd && Number.isFinite(o.entry) && Number.isFinite(o.tp) && Number.isFinite(o.stop)) {
+    out.push(`<rect x="${r1(lx)}" y="${r1(Math.min(Y(o.entry), Y(o.tp)))}" width="${r1(xr - lx)}" height="${r1(Math.abs(Y(o.tp) - Y(o.entry)))}" fill="${UP}" opacity=".13"/>`);
+    out.push(`<rect x="${r1(lx)}" y="${r1(Math.min(Y(o.entry), Y(o.stop)))}" width="${r1(xr - lx)}" height="${r1(Math.abs(Y(o.stop) - Y(o.entry)))}" fill="${DN}" opacity=".13"/>`);
+  }
+  sr.forEach((l) => out.push(`<line x1="${padL}" x2="${xr}" y1="${r1(Y(l.p))}" y2="${r1(Y(l.p))}" stroke="${l.color}" stroke-width="1" stroke-dasharray="2 4" opacity=".85"/>`));
+  cs.forEach((c, i) => {
+    const up = c.c >= c.o, k = up ? UP : DN, top = Math.min(Y(c.o), Y(c.c)), bh = Math.max(1, Math.abs(Y(c.o) - Y(c.c)));
+    out.push(`<line x1="${r1(X(i))}" x2="${r1(X(i))}" y1="${r1(Y(c.h))}" y2="${r1(Y(c.l))}" stroke="${k}" stroke-width="1.2"/><rect x="${r1(X(i) - bw / 2)}" y="${r1(top)}" width="${r1(bw)}" height="${r1(bh)}" fill="${k}"/>`);
+  });
+  const closes = all.map((c) => c.c);
+  (o.ema || []).forEach((p, k) => {
+    const v = ema(closes, p).slice(s0, end), pts = v.map((y, i) => (y === null ? null : `${r1(X(i))},${r1(Y(y))}`)).filter(Boolean);
+    if (pts.length > 1) out.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${k ? ORANGE : BLUE}" stroke-width="1.3"/>`);
+  });
+  lv.forEach(([, v, c]) => out.push(`<line x1="${padL}" x2="${xr}" y1="${r1(Y(v))}" y2="${r1(Y(v))}" stroke="${c}" stroke-width="1.3" stroke-dasharray="6 4"/>`));
+  if (atEnd && Number.isFinite(o.tp)) {
+    const ex = xr - 6, y0 = Y(cs[n - 1].c), y1 = Y(o.tp), ang = Math.atan2(y1 - y0, ex - lx), ah = 7;
+    out.push(`<line x1="${r1(lx)}" y1="${r1(y0)}" x2="${r1(ex)}" y2="${r1(y1)}" stroke="${col}" stroke-width="2" stroke-dasharray="7 5"/>`);
+    out.push(`<polygon points="${r1(ex)},${r1(y1)} ${r1(ex - ah * Math.cos(ang - 0.45))},${r1(y1 - ah * Math.sin(ang - 0.45))} ${r1(ex - ah * Math.cos(ang + 0.45))},${r1(y1 - ah * Math.sin(ang + 0.45))}" fill="${col}"/>`);
+    if (Number.isFinite(o.stop)) out.push(`<line x1="${r1(lx)}" y1="${r1(y0)}" x2="${r1(ex)}" y2="${r1(Y(o.stop))}" stroke="${long ? DN : UP}" stroke-width="1.2" stroke-dasharray="3 5" opacity=".6"/>`);
+    out.push(`<circle cx="${r1(ex)}" cy="${r1(Y(o.tp))}" r="4.5" fill="${UP}"/>`);
+    if (Number.isFinite(o.stop)) out.push(`<circle cx="${r1(ex)}" cy="${r1(Y(o.stop))}" r="4.5" fill="${DN}"/>`);
+    const c = cs[n - 1], ty = long ? Y(c.l) + 12 : Y(c.h) - 12;
+    out.push(long ? `<polygon points="${r1(lx)},${r1(ty - 8)} ${r1(lx - 6)},${r1(ty + 3)} ${r1(lx + 6)},${r1(ty + 3)}" fill="${UP}"/>` : `<polygon points="${r1(lx)},${r1(ty + 8)} ${r1(lx - 6)},${r1(ty - 3)} ${r1(lx + 6)},${r1(ty - 3)}" fill="${DN}"/>`);
+    out.push(`<text x="${r1(lx - 8)}" y="${r1(long ? ty + 15 : ty - 12)}" font-size="10" font-weight="600" text-anchor="end" fill="${col}">Вход</text>`);
+    out.push(`<text x="${r1(lx + (xr - lx) / 2)}" y="${r1(Math.min(Y(o.tp), Y(o.entry)) + 12)}" font-size="10" text-anchor="middle" fill="currentColor" opacity=".7">сценарий идеи</text>`);
+  }
+  const labels = [...lv.map(([t, v, c]) => ({ y: Y(v), text: `${t} ${lab(v)}`, color: c, bold: true })), ...sr.map((l) => ({ y: Y(l.p), text: `${l.text} ${lab(l.p)}`, color: l.color, bold: false }))].sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labels.length; i++) if (labels[i].y - labels[i - 1].y < 11) labels[i].y = labels[i - 1].y + 11;
+  labels.forEach((l) => out.push(`<text x="${xr + 4}" y="${r1(l.y + 3)}" font-size="10"${l.bold ? ' font-weight="600"' : ''} fill="${l.color}">${esc(l.text)}</text>`));
+  if (o.xlabel) [0, Math.floor((n - 1) / 2), n - 1].forEach((i, k) => out.push(`<text x="${r1(X(i))}" y="${H - 5}" font-size="10" text-anchor="${k === 0 ? 'start' : k === 2 ? 'end' : 'middle'}" fill="currentColor" opacity=".6">${esc(o.xlabel(cs[i]))}</text>`));
+  out.push(`<text x="${padL + 4}" y="16" font-size="12" font-weight="700" fill="${col}">${long ? '▲ LONG: ждём роста' : '▼ SHORT: ждём снижения'}</text>`);
+  const title = esc(o.title || 'График идеи');
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;max-width:${W}px;touch-action:pan-y;user-select:none" role="img" aria-label="${title}" xmlns="http://www.w3.org/2000/svg"><title>${title}</title>${out.join('')}</svg>`;
+}

@@ -27,7 +27,9 @@ jobs:
           echo >> "$RUNNER_TEMP/ru-ca.pem"
           curl -fsSL https://gu-st.ru/content/lending/russian_trusted_sub_ca_pem.crt >> "$RUNNER_TEMP/ru-ca.pem"
           echo "NODE_EXTRA_CA_CERTS=$RUNNER_TEMP/ru-ca.pem" >> "$GITHUB_ENV"
-      - run: npm test
+      - name: Tests
+        id: tests
+        run: npm test
         continue-on-error: true
       - run: node scripts/fetch_data.mjs
       - run: node scripts/fetch_market.mjs
@@ -38,7 +40,10 @@ jobs:
         continue-on-error: true
       - run: node scripts/report_watch.mjs
         continue-on-error: true
-      - run: |
+      - name: Validate data (restores the last good copy if a file is broken)
+        run: node scripts/validate_data.mjs
+      - name: Publish
+        run: |
           git config user.name "investglass-bot"
           git config user.email "bot@users.noreply.github.com"
           git add -A
@@ -47,3 +52,8 @@ jobs:
             git pull --rebase origin main
             git push
           fi
+      - name: Fail the run if tests failed
+        if: steps.tests.outcome == 'failure'
+        run: |
+          echo "::error::Tests failed. Data was validated and published, but the tests must be fixed."
+          exit 1
