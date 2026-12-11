@@ -16,7 +16,9 @@ const get = async (p) => {
   return j.data;
 };
 const bget = (p, o) => getJson(BIN + p, { validate: (x) => x && typeof x === 'object', ...o });
-const row = (r) => ({ t: Math.floor(+r[0] / 1000), o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] });
+// closed: false у формирующейся свечи. OKX отдаёт признак подтверждения в девятом поле, Binance время закрытия свечи в седьмом.
+const row = (r) => ({ t: Math.floor(+r[0] / 1000), o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], closed: r[8] === undefined ? undefined : String(r[8]) === '1' });
+const brow = (r) => ({ t: Math.floor(+r[0] / 1000), o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], closed: Number.isFinite(+r[6]) ? +r[6] < Date.now() : undefined });
 const fromSheet = (c) => c.map((r) => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] }));
 
 async function binTop(n) {
@@ -31,7 +33,7 @@ async function binTop(n) {
 async function binCandles(id, tf, limit) {
   const rows = await bget(`/klines?symbol=${id.replace('-', '')}&interval=${tf}&limit=${Math.min(limit, 1000)}`);
   if (!Array.isArray(rows) || !rows.length) throw new Error('Binance: нет свечей ' + id);
-  return rows.map(row);
+  return rows.map(brow);
 }
 
 export async function topUsdt(n = 100, opt = {}) {

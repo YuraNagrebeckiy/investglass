@@ -20,11 +20,16 @@ export function netRR(price, atr, stopK, tpK, feeRate) {
   return risk > 0 ? reward / risk : NaN;
 }
 
+// Незакрытая свеча не должна давать окончательный сигнал: если источник пометил последнюю свечу как формирующуюся (closed === false), для сигнала она отбрасывается.
+// Свечи без признака (Мосбиржа, сохранённые копии) остаются как есть. На график идёт полный набор свечей.
+export const closedOnly = (c) => (Array.isArray(c) && c.length && c[c.length - 1].closed === false ? c.slice(0, -1) : c);
+
 export function judge(a, byTf, hz, o = {}) {
   const cfg = HZ[hz], evalFn = o.evalFn || evaluate, preset = a.market === 'crypto' ? PRESETS.crypto : PRESETS.stocks;
   const dirs = o.allowShort === false ? ['long'] : ['long', 'short'];
+  const sig = Object.fromEntries(Object.entries(byTf).map(([tf, c]) => [tf, closedOnly(c)]));
   for (const dir of dirs) {
-    const ev = evalFn(byTf, dir, hz, preset);
+    const ev = evalFn(sig, dir, hz, preset);
     if (!ev || ev.overall !== 'green') continue;
     const used = Object.keys(ev.detail || {});
     if (used.length < cfg.minTfs) continue;
