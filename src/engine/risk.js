@@ -8,10 +8,11 @@ function invalidPlan(reason, stop, tp) {
   };
 }
 
+// carryDaily: доля от суммы позиции, которую брокер берёт за каждые сутки переноса (например шорт по акции). Если задана, заменяет расчёт по плечу и ставке займа.
 export function riskPlan(p) {
   const o = {
     direction: 'long', entry: 0, atr: 0, equity: 0, riskPct: 1, stopK: 2, tpK: 3,
-    leverage: 1, feeRate: 0.001, instrument: 'spot', fundingRate8h: 0, borrowDaily: 0, holdHours: 24, ...p,
+    leverage: 1, feeRate: 0.001, instrument: 'spot', fundingRate8h: 0, borrowDaily: 0, holdHours: 24, carryDaily: null, ...p,
   };
   const d = o.direction === 'short' ? -1 : 1;
   const stop = o.entry - d * o.stopK * o.atr;
@@ -26,6 +27,7 @@ export function riskPlan(p) {
   const days = o.holdHours / 24;
   let carryFrac;
   if (o.instrument === 'swap') carryFrac = d * o.fundingRate8h * (o.holdHours / 8);
+  else if (o.carryDaily != null) carryFrac = Math.max(0, o.carryDaily) * days;
   else carryFrac = Math.max(0, 1 - 1 / o.leverage) * o.borrowDaily * days;
   const perUnitLoss = stopDist + o.entry * o.feeRate + stop * o.feeRate + o.entry * carryFrac;
   const riskAmount = (o.equity * o.riskPct) / 100;

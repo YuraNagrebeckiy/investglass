@@ -2,9 +2,13 @@
 // Лимиты не обходятся: если хотя бы одна жёсткая проверка не пройдена, запись в журнал недоступна.
 import { riskPlan } from './risk.js';
 import { getSpec } from './specs.js';
+import { carryFor } from './margin.js';
 
 export const LIMITS = { maxRiskPct: 2, maxOpenRiskPct: 6 };
 const HOLD = { short: 8, mid: 48, long: 24 * 14 };
+// Насколько далеко от входа может стоять цель, чтобы идея считалась правдоподобной для горизонта, в процентах от цены.
+export const TP_LIMIT = { short: 8, mid: 12, long: 35 };
+const HZ_NAME = { short: 'краткосрочно', mid: 'среднесрочно', long: 'долгосрочно' };
 export const currencyOf = (market) => (market === 'crypto' ? 'USDT' : '₽');
 
 // Шаг объёма по умолчанию, когда правила инструмента не загружены: для MOEX целое число единиц (размер лота уточняйте у брокера), для крипты по цене монеты.
@@ -28,12 +32,20 @@ export function openRisk(records, market) {
     .reduce((s, x) => s + (x.plan && Number.isFinite(+x.plan.lossNet) ? +x.plan.lossNet : Math.abs(x.price - x.stop) * (+x.qty || 0)), 0);
 }
 
-// r: результат сканера; o: { equity, riskPct, feeRate, leverage, borrowDaily, open: открытые записи журнала, cfg: { stopK, tpK, minRR }, spec: правила инструмента (если нет, берутся из r.spec, затем из реестра правил) }.
+// r: результат сканера; o: { equity, riskPct, feeRate, leverage, borrowDaily, open: открытые записи журнала, cfg: { stopK, tpK, minRR }, spec: правила инструмента (если нет, берутся из r.spec, затем из реестра правил),
+// carry: { cfg: запись брокера из margin.json или null, nights: число ночей переноса, keyRate } для шорта по акции, фонду или металлу }.
 export function buildPosition(r, o) {
   const cfg = o.cfg, lev = Math.max(1, +o.leverage || 1), checks = [], spec = o.spec || r.spec || getSpec(r.market, r.id) || null;
   const add = (id, ok, text, hard = true) => checks.push({ id, ok, hard, text });
-  const plan = riskPlan({ direction: r.dir, entry: r.price, atr: r.atr, equity: o.equity, riskPct: o.riskPct, stopK: cfg.stopK, tpK: cfg.tpK, leverage: lev, feeRate: o.feeRate, instrument: 'spot', borrowDaily: o.borrowDaily || 0, holdHours: HOLD[r.horizon] || 48 });
-  if (plan.invalid) { add('valid', false, 'Расчёт невозможен: ' + plan.reason + '.'); return { plan, p: plan, qty: 0, checks, ok: false, lossPct: 0, openPct: 0, spec }; }
+  const stockCarry = !!o.carry && r.market !== 'crypto' && r.dir === 'short';
+  const nights = stockCarry ? Math.max(0, Math.round(+o.carry.nights || 0)) : 0;
+  const mkPlan = (carryDaily) => riskPlan({ direction: r.dir, entry: r.price, atr: r.atr, equity: o.equity, riskPct: o.riskPct, stopK: cfg.stopK, tpK: cfg.tpK, leverage: lev, feeRate: o.feeRate, instrument: 'spot', borrowDaily: o.borrowDaily || 0, holdHours: stockCarry ? 24 * nights : HOLD[r.horizon] || 48, carryDaily });
+  let plan = mkPlan();
+  if (stockCarry && nights > 0 && !plan.invalid) {
+    const i0 = carryFor(o.carry.cfg, { side: 'short', notional: plan.notional, nights, keyRate: o.carry.keyRate });
+    if (i0.known && plan.notional > 0) plan = mkPlan(i0.perNight / plan.notional);
+  }
+  if (plan.invalid) { add('valid', false, 'Расчёт невозможен: ' + plan.reason + '.'); return { plan, p: plan, qty: 0, checks, ok: false, lossPct: 0, openPct: 0, spec, carryInfo: null }; }
   const qty = floorTo(plan.qty, stepFor(r.market, r.price, spec)), k = plan.qty > 0 ? qty / plan.qty : 0;
   const p = { ...plan, qty, notional: plan.notional * k, margin: plan.margin * k, feesAtTp: plan.feesAtTp * k, feesAtStop: plan.feesAtStop * k, carry: plan.carry * k, rewardNet: plan.rewardNet * k, lossNet: plan.lossNet * k };
   const lossPct = (p.lossNet / o.equity) * 100, openAmt = openRisk(o.open, r.market), openPct = ((openAmt + p.lossNet) / o.equity) * 100;
@@ -46,6 +58,18 @@ export function buildPosition(r, o) {
     if (spec.minNotional > 0) add('minNotional', p.notional >= spec.minNotional, p.notional >= spec.minNotional ? 'Сумма ордера не меньше минимальной.' : `Сумма ордера ${p.notional.toFixed(2)} меньше минимальной ${spec.minNotional}.`);
     if (spec.maxLev > 0) add('maxLev', lev <= spec.maxLev, lev <= spec.maxLev ? `Плечо ${lev} не выше допустимого ${spec.maxLev}.` : `Плечо ${lev} выше допустимого для инструмента ${spec.maxLev}.`);
   } else add('spec', false, 'Размер лота, шаг цены и минимальный ордер не загружены: уточните их у брокера.', false);
+  let carryInfo = null;
+  if (stockCarry) {
+    carryInfo = carryFor(o.carry.cfg, { side: 'short', notional: p.notional, nights, keyRate: o.carry.keyRate });
+    if (nights === 0) add('carry', true, 'Позиция закрывается в тот же день: плата за перенос на следующий день не берётся.', false);
+    else if (carryInfo.known) {
+      add('carry', true, `Перенос шорта на ${nights} ноч.: около ${carryInfo.perNight.toFixed(2)} ₽ за сутки, всего около ${carryInfo.total.toFixed(2)} ₽${carryInfo.annual != null ? ' (в пересчёте ' + (carryInfo.annual * 100).toFixed(1) + ' % годовых)' : ''}. Эта плата уже входит в убыток и прибыль.`, false);
+      const gross = p.rewardNet + p.feesAtTp + p.carry;
+      if (gross > 0 && p.carry > 0.1 * gross) add('carryShare', false, `Перенос съедает ${((p.carry / gross) * 100).toFixed(0)} % прибыли по цели: при долгом удержании шорт невыгоден.`, false);
+    } else add('carry', false, carryInfo.note, false);
+  }
+  const tpPct = (Math.abs(plan.tp - r.price) / r.price) * 100, lim = TP_LIMIT[r.horizon], atrPct = (r.atr / r.price) * 100;
+  if (lim) add('target', tpPct <= lim, tpPct <= lim ? `Цель в ${tpPct.toFixed(1)} % от входа: для режима «${HZ_NAME[r.horizon]}» это правдоподобно.` : `Цель в ${tpPct.toFixed(1)} % от входа слишком далеко для режима «${HZ_NAME[r.horizon]}» (обычно не больше ${lim} %). Вероятно, размах цены (ATR ${atrPct.toFixed(1)} % за свечу) завышен разрывами или малой ликвидностью. Проверьте график, прежде чем входить.`, false);
   add('riskCap', o.riskPct <= LIMITS.maxRiskPct, o.riskPct <= LIMITS.maxRiskPct ? `Риск на сделку ${o.riskPct} % не выше лимита ${LIMITS.maxRiskPct} %.` : `Риск на сделку ${o.riskPct} % выше жёсткого лимита ${LIMITS.maxRiskPct} %.`);
   add('lossPct', lossPct <= LIMITS.maxRiskPct * 1.01 + 1e-9, `Максимальный убыток вместе с комиссиями ${lossPct.toFixed(2)} % капитала (лимит ${LIMITS.maxRiskPct} %).`);
   add('capital', p.margin <= o.equity + 1e-9, p.margin <= o.equity + 1e-9 ? 'Позиция помещается в капитал.' : 'Позиция не помещается в капитал.');
@@ -56,5 +80,5 @@ export function buildPosition(r, o) {
   if (plan.stopTooCloseToLiq) add('liq', false, 'Стоп слишком близок к цене ликвидации при таком плече: уменьшите плечо.');
   if (r.needMargin) add('margin', false, 'Short по этому активу требует маржинальной торговли у брокера.', false);
   if (plan.capped) add('capped', false, 'Объём ограничен размером капитала: риск меньше заданного.', false);
-  return { plan, p, qty, checks, ok: qty > 0 && checks.filter((c) => c.hard).every((c) => c.ok), lossPct, openPct, levels, spec };
+  return { plan, p, qty, checks, ok: qty > 0 && checks.filter((c) => c.hard).every((c) => c.ok), lossPct, openPct, levels, spec, carryInfo };
 }

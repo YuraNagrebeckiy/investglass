@@ -15,6 +15,9 @@ export function scanOutcome(rec, cs) {
   return { status, hitT, hitPrice, mfe, mae, last: last ? last.c : rec.price, lastT: last ? last.t : t0 };
 }
 
+// Число ночей между входом и выходом: считаются календарные сутки по московскому времени (брокеры берут плату и за выходные).
+export const nightsBetween = (startMs, endMs) => { const day = (t) => Math.floor((t + 3 * 3600e3) / 864e5); return Math.max(0, day(endMs) - day(startMs)); };
+
 export function tradePnl(rec, exitPrice, endTs, o = {}) {
   const d = rec.dir === 'short' ? -1 : 1, qty = rec.qty, entry = rec.price, lev = rec.lev || 1;
   const notional = qty * entry, margin = notional / lev;
@@ -27,7 +30,7 @@ export function tradePnl(rec, exitPrice, endTs, o = {}) {
     const base = d === 1 ? notional - margin : notional;
     const daily = rec.market === 'crypto' ? o.borrowDaily || 0 : (o.marginYear ?? 0.2) / 365;
     financing = base * daily * days;
-  }
+  } else if (rec.carryPerNight > 0) financing = rec.carryPerNight * nightsBetween(Date.parse(rec.ts), endTs);
   const net = gross - fees - financing;
   return { gross, fees, financing, net, margin, notional, pctMargin: (net / margin) * 100, pctPrice: d * (exitPrice / entry - 1) * 100, days };
 }
