@@ -1,5 +1,6 @@
 import { getJson, net } from './net.js';
 import { sheetFx, sheetData } from './cloudfx.js';
+import { setSpecs } from '../engine/specs.js';
 
 const ISS = 'https://iss.moex.com/iss';
 const IV = { '10m': 10, '1h': 60, '1d': 24, '1w': 7, '1M': 31 };
@@ -31,6 +32,13 @@ export const METAL_RE = /(золот|серебр|платин|палладий|
 export const isMoneyMarket = (f) => MM_RE.test((f && f.name) || '');
 const viaSheet = (d) => { usedSnapshot.on = true; usedSnapshot.sheet = true; usedSnapshot.updated = d.updated; };
 
+// Правила торгов для расчёта позиции: размер лота (LOTSIZE, объём заявки кратен ему) и шаг цены (MINSTEP). Берутся только из живого ответа биржи.
+export function specsFrom(list) {
+  const m = {};
+  for (const x of list || []) { const lot = +(x && x.lot), tick = +(x && x.tick); if (x && x.id && lot > 0 && tick > 0) m[x.id] = { lot, tick }; }
+  return m;
+}
+
 // Спотовые драгметаллы на валютном рынке Мосбиржи: цена в рублях за грамм.
 export const METALS = [
   { id: 'GLDRUB_TOM', name: 'Золото', full: 'Золото, ₽ за грамм (GLD/RUB_TOM)' },
@@ -47,7 +55,7 @@ export const kindOf = (id) => (isMetalId(id) ? 'metal' : fundIds.has(id) ? 'fund
 const isFundRow = (s) => /^IF/.test(s.INSTRID || '');
 const isShareRow = (s) => !/^IF/.test(s.INSTRID || '');
 async function tqbrRows() {
-  const js = await get(`${ISS}/engines/stock/markets/shares/boards/TQBR/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,SECNAME,ISIN,INSTRID,LISTLEVEL,PREVPRICE&marketdata.columns=SECID,LAST,VALTODAY,LASTCHANGEPRC`);
+  const js = await get(`${ISS}/engines/stock/markets/shares/boards/TQBR/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,SECNAME,ISIN,INSTRID,LISTLEVEL,PREVPRICE,LOTSIZE,MINSTEP&marketdata.columns=SECID,LAST,VALTODAY,LASTCHANGEPRC`);
   const md = Object.fromEntries(table(js, 'marketdata').map((x) => [x.SECID, x]));
   return table(js, 'securities').map((s) => { const m = md[s.SECID] || {}; return { ...s, price: m.LAST || s.PREVPRICE, vol: m.VALTODAY || 0, chg: m.LASTCHANGEPRC ?? 0 }; });
 }
@@ -68,9 +76,9 @@ export async function stocks(levels = [1, 2], opt = {}) {
   if (!opt.live && mode.kind === 'metals') return metals(opt);
   try {
     const out = (await tqbrRows()).filter((s) => isShareRow(s) && s.LISTLEVEL != null && levels.includes(s.LISTLEVEL))
-      .map((s) => ({ id: s.SECID, name: s.SHORTNAME || s.SECID, full: s.SECNAME || '', isin: s.ISIN || '', board: 'TQBR', level: s.LISTLEVEL, price: s.price, vol: s.vol, chg24: s.chg }))
+      .map((s) => ({ id: s.SECID, name: s.SHORTNAME || s.SECID, full: s.SECNAME || '', isin: s.ISIN || '', board: 'TQBR', level: s.LISTLEVEL, price: s.price, vol: s.vol, chg24: s.chg, lot: s.LOTSIZE, tick: s.MINSTEP }))
       .sort((a, b) => b.vol - a.vol);
-    if (out.length) return reg(out);
+    if (out.length) { setSpecs('stock', specsFrom(out)); return reg(out); }
   } catch { /* fallbacks below */ }
   if (opt.live) throw new Error('Мосбиржа недоступна с этого устройства');
   const sn = await snapshot('stocks');
@@ -88,10 +96,10 @@ export async function funds(opt = {}) {
   let res = [];
   try {
     res = (await tqbrRows()).filter(isFundRow)
-      .map((s) => ({ id: s.SECID, name: (s.SECNAME || s.SHORTNAME || s.SECID).slice(0, 60), short: s.SHORTNAME || '', full: s.SECNAME || '', isin: s.ISIN || (/^RU/.test(s.SECID) ? s.SECID : ''), board: 'TQBR', level: null, price: s.price, vol: s.vol, chg24: s.chg, low: s.INSTRID === 'IFA1' }))
+      .map((s) => ({ id: s.SECID, name: (s.SECNAME || s.SHORTNAME || s.SECID).slice(0, 60), short: s.SHORTNAME || '', full: s.SECNAME || '', isin: s.ISIN || (/^RU/.test(s.SECID) ? s.SECID : ''), board: 'TQBR', level: null, price: s.price, vol: s.vol, chg24: s.chg, low: s.INSTRID === 'IFA1', lot: s.LOTSIZE, tick: s.MINSTEP }))
       .filter((x) => x.price > 0).sort((a, b) => b.vol - a.vol);
   } catch { /* копия ниже */ }
-  if (res.length) { res.forEach((x) => fundIds.add(x.id)); return reg(res); }
+  if (res.length) { res.forEach((x) => fundIds.add(x.id)); setSpecs('fund', specsFrom(res)); return reg(res); }
   if (opt.live) throw new Error('Мосбиржа недоступна с этого устройства');
   try {
     const sh = await sheetData('funds');
