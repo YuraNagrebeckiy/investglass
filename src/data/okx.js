@@ -1,5 +1,6 @@
 import { getJson } from './net.js';
 import { sheetData } from './cloudfx.js';
+import { setSpecs } from '../engine/specs.js';
 
 // Основной адрес и запасной: с мая 2026 у OKX есть отдельный домен openapi.okx.com
 const HOSTS = ['https://openapi.okx.com/api/v5', 'https://www.okx.com/api/v5'];
@@ -21,6 +22,22 @@ const row = (r) => ({ t: Math.floor(+r[0] / 1000), o: +r[1], h: +r[2], l: +r[3],
 const brow = (r) => ({ t: Math.floor(+r[0] / 1000), o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], closed: Number.isFinite(+r[6]) ? +r[6] < Date.now() : undefined });
 const fromSheet = (c) => c.map((r) => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] }));
 
+// Правила биржи по инструментам: шаг объёма (lotSz), шаг цены (tickSz), минимальный ордер (minSz). Кладутся в реестр правил для расчёта позиции.
+// Если загрузить не удалось, расчёт идёт по прежним правилам с предупреждением.
+export function parseSpecs(rows) {
+  const m = {};
+  for (const x of rows || []) if (x && x.instId && x.instId.endsWith('-USDT') && +x.lotSz > 0 && +x.tickSz > 0) m[x.instId] = { lot: +x.lotSz, tick: +x.tickSz, minQty: +x.minSz || 0 };
+  return m;
+}
+let specsLoaded = false;
+export async function loadSpecs() {
+  if (specsLoaded) return true;
+  const m = parseSpecs(await get('/public/instruments?instType=SPOT'));
+  if (!Object.keys(m).length) return false;
+  setSpecs('crypto', m); specsLoaded = true;
+  return true;
+}
+
 async function binTop(n) {
   const rows = await bget('/ticker/24hr', { timeout: 15000 });
   if (!Array.isArray(rows)) throw new Error('Binance: неожиданный ответ');
@@ -39,6 +56,7 @@ async function binCandles(id, tf, limit) {
 export async function topUsdt(n = 100, opt = {}) {
   try {
     const rows = await get('/market/tickers?instType=SPOT');
+    await loadSpecs().catch(() => false);
     return rows.filter((x) => x.instId.endsWith('-USDT') && !STABLE.test(x.instId))
       .map((x) => ({ id: x.instId, name: x.instId.replace('-USDT', ''), price: +x.last, vol: +x.volCcy24h, chg24: (+x.last / +x.open24h - 1) * 100 }))
       .sort((a, b) => b.vol - a.vol).slice(0, n);

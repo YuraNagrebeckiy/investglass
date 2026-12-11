@@ -1,6 +1,7 @@
 // Расчёт позиции и жёсткие проверки риска для сделки из «Общего анализа». Чистые функции без обращения к странице.
 // Лимиты не обходятся: если хотя бы одна жёсткая проверка не пройдена, запись в журнал недоступна.
 import { riskPlan } from './risk.js';
+import { getSpec } from './specs.js';
 
 export const LIMITS = { maxRiskPct: 2, maxOpenRiskPct: 6 };
 const HOLD = { short: 8, mid: 48, long: 24 * 14 };
@@ -27,9 +28,9 @@ export function openRisk(records, market) {
     .reduce((s, x) => s + (x.plan && Number.isFinite(+x.plan.lossNet) ? +x.plan.lossNet : Math.abs(x.price - x.stop) * (+x.qty || 0)), 0);
 }
 
-// r: результат сканера; o: { equity, riskPct, feeRate, leverage, borrowDaily, open: открытые записи журнала, cfg: { stopK, tpK, minRR }, spec: правила инструмента (если нет, берутся из r.spec) }.
+// r: результат сканера; o: { equity, riskPct, feeRate, leverage, borrowDaily, open: открытые записи журнала, cfg: { stopK, tpK, minRR }, spec: правила инструмента (если нет, берутся из r.spec, затем из реестра правил) }.
 export function buildPosition(r, o) {
-  const cfg = o.cfg, lev = Math.max(1, +o.leverage || 1), checks = [], spec = o.spec || r.spec || null;
+  const cfg = o.cfg, lev = Math.max(1, +o.leverage || 1), checks = [], spec = o.spec || r.spec || getSpec(r.market, r.id) || null;
   const add = (id, ok, text, hard = true) => checks.push({ id, ok, hard, text });
   const plan = riskPlan({ direction: r.dir, entry: r.price, atr: r.atr, equity: o.equity, riskPct: o.riskPct, stopK: cfg.stopK, tpK: cfg.tpK, leverage: lev, feeRate: o.feeRate, instrument: 'spot', borrowDaily: o.borrowDaily || 0, holdHours: HOLD[r.horizon] || 48 });
   if (plan.invalid) { add('valid', false, 'Расчёт невозможен: ' + plan.reason + '.'); return { plan, p: plan, qty: 0, checks, ok: false, lossPct: 0, openPct: 0, spec }; }
