@@ -41,11 +41,12 @@ function sourceNote() {
   if (!prog) return;
   new MutationObserver(() => {
     const t = prog.textContent;
-    if (/^Загружаю список/.test(t)) { usedSnapshot.sheet = false; okx.state.sheet = false; okx.state.binance = false; return; }
-    if (!/^Готово/.test(t) || /сохранённой копии|с Binance/.test(t)) return;
+    if (/^Загружаю список/.test(t)) { usedSnapshot.sheet = false; okx.state.sheet = false; okx.state.binance = false; okx.state.alt = ''; return; }
+    if (!/^Готово/.test(t) || /сохранённой копии|с Binance|с биржи/.test(t)) return;
     const on = document.querySelector('#mkt .on'), crypto = on && on.dataset.m === 'crypto';
     if (crypto && okx.state.sheet) prog.textContent = t + ' Данные из сохранённой копии (OKX и Binance недоступны), обновлено ' + fmt(okx.state.updated) + '.';
     else if (crypto && okx.state.binance) prog.textContent = t + ' Цены с Binance: OKX с этой сети недоступен, значения немного отличаются от OKX. Онлайн-поток недоступен.';
+    else if (crypto && okx.state.alt) prog.textContent = t + ' Цены с биржи ' + okx.state.alt + ': OKX и Binance недоступны, значения немного отличаются от OKX. Онлайн-поток недоступен.';
     else if (!crypto && usedSnapshot.sheet) prog.textContent = t + ' Данные из сохранённой копии (Мосбиржа напрямую недоступна), обновлено ' + fmt(usedSnapshot.updated) + '.';
   }).observe(prog, { childList: true, characterData: true, subtree: true });
 }
