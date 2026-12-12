@@ -14,6 +14,7 @@ import './tradeplan.js';
 import './tickernews.js';
 import './reportalert.js';
 import './cardcharts.js';
+import './chartlegend.js';
 import './assetcard.js';
 import './entrymark.js';
 import './netcheck.js';
