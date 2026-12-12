@@ -70,6 +70,7 @@ register({
   id: 'stocks',
   brokerHtml,
   bind,
+  prices,
   valueOf: (state) => stockValue(state, prices()),
   onOpen: load,
   opLabels: { stockbuy: 'Покупка акций', stocksell: 'Продажа акций' },
