@@ -1,0 +1,60 @@
+// Автопросмотр горизонтов «Общего анализа»: отмеченные галочками горизонты пересматриваются раз в 30 минут, пока страница открыта.
+// При новом совпадении звучит сигнал «хорошая сделка» (если включён звук 🔔) и показывается уведомление; на кнопке «Общий анализ» стоит число актуальных сделок.
+import { universe, scanHorizon, makeLoader, loadQuality, manualOpen } from './overview.js';
+import { notify } from './alerts.js';
+import { HZ } from './engine/scan.js';
+import { HZS, EVERY_MS, loadWatch, loadHits, saveHits, keysOf, newKeys, badgeCount, dueNow, label } from './engine/watch.js';
+
+const $ = (id) => document.getElementById(id);
+let busy = false, lastTime = 0;
+
+function paint() {
+  const b = $('ogBtn'); if (!b) return;
+  const hits = loadHits(localStorage), n = badgeCount(loadWatch(localStorage), hits);
+  let s = $('ogBadge');
+  if (!n) { if (s) s.remove(); b.title = ''; return; }
+  if (!s) { s = document.createElement('span'); s.id = 'ogBadge'; s.style.cssText = 'display:inline-block;min-width:16px;height:16px;line-height:16px;border-radius:8px;background:#A94841;color:#fff;font-size:11px;margin-left:5px;text-align:center;padding:0 4px;vertical-align:middle'; b.appendChild(s); }
+  s.textContent = String(n);
+  b.title = `Актуальных сделок: ${n}. Последняя проверка ${lastTime ? new Date(lastTime).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '—'}`;
+}
+
+// Записывает результаты просмотра горизонта; о новых совпадениях сообщает звуком и уведомлением (базовый просмотр без звука).
+function record(hz, results, quiet) {
+  const hits = loadHits(localStorage), prev = hits[hz] && hits[hz].keys, cur = keysOf(hz, results), fresh = newKeys(prev, cur);
+  hits[hz] = { at: Date.now(), keys: cur }; saveHits(localStorage, hits);
+  if (fresh.length && !quiet) {
+    const names = results.filter((r) => fresh.includes(`${hz}:${r.market}:${r.id}:${r.dir}`)).map(label);
+    notify(`${HZ[hz].label}: новых сделок ${fresh.length}`, names.slice(0, 5).join(', ') + (names.length > 5 ? ' и ещё ' + (names.length - 5) : '') + '. Откройте «Общий анализ».', 'deal');
+  }
+  lastTime = Date.now();
+}
+
+async function run(list) {
+  if (busy || manualOpen || !list.length) return;
+  busy = true;
+  try {
+    const notes = [], assets = await universe((m) => notes.push(m));
+    if (!assets.length) return;
+    const load = makeLoader(), quality = await loadQuality();
+    for (const hz of list) {
+      const res = await scanHorizon(assets, hz, { load, quality, isCancelled: () => false });
+      record(hz, res.results, false);
+      paint();
+    }
+  } catch { /* связь недоступна: повторим в следующий срок */ } finally { busy = false; paint(); }
+}
+
+function tick() { const w = loadWatch(localStorage); run(dueNow(w, loadHits(localStorage), Date.now(), EVERY_MS)); }
+
+if (typeof document !== 'undefined') {
+  // Ручной просмотр обновляет совпадения по отмеченным горизонтам без звука: вы и так смотрите на результат.
+  window.addEventListener('ig-og-results', (e) => { const w = loadWatch(localStorage), by = e.detail.by; for (const hz of HZS) if (w[hz] && by[hz]) record(hz, by[hz].results, true); paint(); });
+  window.addEventListener('ig-watch', (e) => {
+    const { key, on } = e.detail;
+    if (!on) { const h = loadHits(localStorage); delete h[key]; saveHits(localStorage, h); paint(); return; }
+    run([key]);
+  });
+  setInterval(tick, 60000); setTimeout(tick, 15000);
+  new MutationObserver(() => { if ($('ogBtn') && !$('ogBadge')) paint(); }).observe(document.body, { childList: true, subtree: true });
+  paint();
+}

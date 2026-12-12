@@ -1,21 +1,25 @@
 // Кнопка «Общий анализ» в шапке после «Анализ»: один нажатием просматривает все доступные активы (акции и фонды Мосбиржи, металлы, валюты, крипту OKX)
-// сразу на трёх горизонтах (краткосрок, среднесрок, долгосрок) и показывает только те, где сигналы совпали и прибыль к риску после комиссий достаточна.
+// сразу на трёх горизонтах (краткосрок, среднесрок, долгосрок) и показывает только те, где сигналы совпали, структура рынка подтверждает направление и прибыль к риску после комиссий достаточна.
+// Напротив каждого горизонта можно поставить галочку: тогда он пересматривается каждые 30 минут (autoscan.js), при новом совпадении звучит сигнал, а на кнопке появляется число актуальных сделок.
 import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
 import { HZ, runScan, lastRun } from './engine/scan.js';
 import { gateResults } from './engine/gate.js';
+import { loadWatch, saveWatch, HZS } from './engine/watch.js';
+import { panelHtml } from './learn.js';
 
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = (s) => String(s ?? '').replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const nf = (x, d = 2) => (Number.isFinite(x) ? new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(x) : '—');
 const px = (x) => (Number.isFinite(+x) ? (Math.abs(x) >= 100 ? nf(x, 2) : Math.abs(x) >= 1 ? nf(x, 4) : (+x).toPrecision(4).replace('.', ',')) : '—');
 const MARKET = { crypto: 'Крипта', stock: 'Акция', fund: 'Фонд', metal: 'Металл', fx: 'Валюта' };
-const HZ_KEYS = ['short', 'mid', 'long'];
+const HZ_KEYS = HZS;
 const NO_MOEX = new Set(['5m', '15m', '30m', '4h']), NO_OKX = new Set(['10m']);
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
 let cancelled = false, state = null;
+export let manualOpen = false;
 
-async function universe(note) {
+export async function universe(note) {
   const fees = await fetch('config/fees.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null);
   const b0 = fees && fees.brokers && fees.brokers[0];
   const stockFee = b0 ? b0.brokerRate + b0.exchangeStock : 0.001;
@@ -52,7 +56,26 @@ async function withPatterns(results) {
   return keep;
 }
 
-function close() { cancelled = true; const o = $('ogOv'); if (o) o.remove(); }
+// Загрузка свечей с общим кэшем на время одного запуска: одни и те же свечи для трёх горизонтов не качаются повторно.
+export function makeLoader() {
+  const cache = new Map();
+  return (a, tf) => {
+    const k = a.market + ':' + a.id + ':' + tf;
+    if (!cache.has(k)) cache.set(k, Promise.resolve(a.load(tf)).catch((e) => { cache.delete(k); throw e; }));
+    return cache.get(k);
+  };
+}
+export const loadQuality = () => fetch('data/quality.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+
+// Один горизонт: общий просмотр с правилом структуры, затем фильтр по свечным фигурам и проверка свежести данных.
+export async function scanHorizon(assets, hz, { load, quality, isCancelled = () => false, onProgress } = {}) {
+  const res = await runScan(assets, hz, { load, allowShort: true, structure: true, concurrency: 6, isCancelled, onProgress });
+  const results = await withPatterns(res.results);
+  const gate = gateResults(results, quality, { cryptoCopy: okx.state.sheet, moexCopy: !!(moex.usedSnapshot && moex.usedSnapshot.sheet) });
+  return { results: gate.results, stats: res.stats, gate: gate.notes };
+}
+
+function close() { cancelled = true; manualOpen = false; const o = $('ogOv'); if (o) o.remove(); }
 function shell(inner) {
   let o = $('ogOv');
   if (!o) {
@@ -64,9 +87,8 @@ function shell(inner) {
   return o;
 }
 
-// Один запуск: список активов собирается один раз, свечи для трёх горизонтов загружаются без повторов (общий кэш на время запуска).
 async function startAll() {
-  cancelled = false;
+  cancelled = false; manualOpen = true;
   const notes = [], t0 = Date.now();
   shell(`<h2 style="margin:0 0 8px">Общий анализ: идёт просмотр на трёх горизонтах</h2><div id="ogProg" class="hint">Собираю список активов…</div><div style="height:8px;background:var(--field,#ddd);border-radius:6px;margin:8px 0"><div id="ogBar" style="height:8px;width:0;background:var(--info,#4A6B88);border-radius:6px"></div></div><button class="btn sm ghost" id="ogStop">Остановить</button>`);
   $('ogStop').onclick = () => { cancelled = true; $('ogProg').textContent = 'Останавливаю…'; };
@@ -74,17 +96,11 @@ async function startAll() {
   let assets = [];
   try { assets = await universe((m) => notes.push(m)); } catch (e) { notes.push(e.message); }
   if (!assets.length) { shell(`<h2>Нет данных</h2><p>Не удалось собрать список активов.</p><p class="hint">${notes.map(esc).join('<br>')}</p><button class="btn sm" id="ogBack">Повторить</button> <button class="btn sm ghost" id="ogX">Закрыть</button>`); $('ogBack').onclick = startAll; $('ogX').onclick = close; return; }
-  const cache = new Map();
-  const load = (a, tf) => {
-    const k = a.market + ':' + a.id + ':' + tf;
-    if (!cache.has(k)) cache.set(k, Promise.resolve(a.load(tf)).catch((e) => { cache.delete(k); throw e; }));
-    return cache.get(k);
-  };
-  const by = {}, quality = await fetch('data/quality.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const load = makeLoader(), by = {}, quality = await loadQuality();
   for (let i = 0; i < HZ_KEYS.length && !cancelled; i++) {
     const hz = HZ_KEYS[i];
-    const res = await runScan(assets, hz, {
-      load, allowShort: true, concurrency: 6, isCancelled: () => cancelled,
+    const res = await scanHorizon(assets, hz, {
+      load, quality, isCancelled: () => cancelled,
       onProgress: (s) => {
         const p = $('ogProg'), bar = $('ogBar'); if (!p) return;
         const el = (Date.now() - t0) / 1000, part = (i + s.done / s.total) / HZ_KEYS.length, eta = part > 0.02 ? Math.round((el / part) * (1 - part)) : 0;
@@ -93,15 +109,14 @@ async function startAll() {
       },
     });
     if (!$('ogOv')) return;
-    const results = await withPatterns(res.results);
-    const gate = gateResults(results, quality, { cryptoCopy: okx.state.sheet, moexCopy: !!(moex.usedSnapshot && moex.usedSnapshot.sheet) });
-    by[hz] = { results: gate.results, stats: res.stats, gate: gate.notes };
+    by[hz] = { results: res.results, stats: res.stats, gate: res.gate };
   }
   if (!$('ogOv')) return;
   const first = HZ_KEYS.find((k) => by[k] && by[k].results.length) || HZ_KEYS.find((k) => by[k]) || 'mid';
   state = { by, notes, hz: first, filter: 'all', dir: 'all' };
   if (!state.by[first]) { shell(`<h2>Просмотр остановлен</h2><p class="hint">Результатов пока нет.</p><button class="btn sm" id="ogBack">Запустить снова</button> <button class="btn sm ghost" id="ogX">Закрыть</button>`); $('ogBack').onclick = startAll; $('ogX').onclick = close; return; }
   showResults();
+  window.dispatchEvent(new CustomEvent('ig-og-results', { detail: { by } }));
 }
 
 function showResults() {
@@ -112,18 +127,25 @@ function showResults() {
   const dots = (l) => ['macd', 'ema', 'rsi'].map((k) => `<i class="dot ${esc(l[k])}"></i>`).join('');
   const markets = ['all', ...new Set(results.map((r) => r.market))];
   const tabs = HZ_KEYS.map((k) => `<button data-hz="${k}" class="${k === hz ? 'on' : ''}">${esc(HZ[k].label)}: ${state.by[k] ? state.by[k].results.length : '—'}</button>`).join('');
+  const w = loadWatch(localStorage);
+  const watch = `<div id="ogW" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0"><span class="hint" style="margin:0">Следить каждые 30 минут:</span>${HZ_KEYS.map((k) => `<label style="display:inline-flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" data-w="${k}"${w[k] ? ' checked' : ''}> ${esc(HZ[k].label)}</label>`).join('')}</div><p class="hint" style="margin:0 0 6px">Отмеченные горизонты пересматриваются сами, пока страница открыта. При новом совпадении звучит сигнал (если включён звук 🔔), а на кнопке «Общий анализ» показано число актуальных сделок.</p>`;
   shell(`<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">Общий анализ: ${esc(HZ[hz].label.toLowerCase())}, найдено ${rows.length}</h2><div><button class="mini" id="ogAgain">Обновить</button> <button class="mini" id="ogX">Закрыть</button></div></div>
-  <div class="seg" id="ogH" style="margin:8px 0">${tabs}</div>
-  <p class="hint">${esc(HZ[hz].note)}. Стоп ${HZ[hz].stopK}×ATR, цель ${HZ[hz].tpK}×ATR. Просмотрено ${stats.done} из ${stats.total}${stats.cancelled ? ' (остановлено)' : ''}, без данных ${stats.noData}. Показаны только активы, где MACD, EMA и RSI согласны на всех таймфреймах горизонта, старший тренд не против, нет противоположной свечной фигуры на последней свече, а прибыль к риску после комиссий не ниже ${HZ[hz].minRR}.${notes.length ? ' Не загрузилось: ' + notes.map(esc).join('; ') + '.' : ''}</p>
+  <div class="seg" id="ogH" style="margin:8px 0">${tabs}</div>${watch}
+  <p class="hint">${esc(HZ[hz].note)}. Стоп ${HZ[hz].stopK}×ATR, цель ${HZ[hz].tpK}×ATR. Просмотрено ${stats.done} из ${stats.total}${stats.cancelled ? ' (остановлено)' : ''}, без данных ${stats.noData}. Показаны только активы, где MACD, EMA и RSI согласны на всех таймфреймах горизонта, старший тренд не против, объём не ниже 0,5 от среднего, последний пробой структуры (BOS или CHoCH) направлен в сторону сделки, цена не за опорным свингом и на пути к цели нет свежей противоположной зоны order block; на последней свече нет противоположной свечной фигуры, а прибыль к риску после комиссий не ниже ${HZ[hz].minRR}.${notes.length ? ' Не загрузилось: ' + notes.map(esc).join('; ') + '.' : ''}</p>
   ${gate && gate.length ? `<p class="hint"><b>Свежесть данных.</b> ${gate.map(esc).join(' ')}</p>` : ''}
   <div class="seg" id="ogF">${markets.map((m) => `<button data-m="${m}" class="${m === state.filter ? 'on' : ''}">${m === 'all' ? 'Все рынки' : MARKET[m]}</button>`).join('')}</div>
   <div class="seg" id="ogDir" style="margin-top:6px">${[['all', 'Long и Short'], ['long', 'Только Long'], ['short', 'Только Short']].map(([d, t]) => `<button data-d="${d}" class="${d === state.dir ? 'on' : ''}">${t}</button>`).join('')}</div>
   ${rows.length ? `<div class="scroll"><table id="ogT"><tr><th>Актив</th><th>Рынок</th><th>Напр.</th><th>Цена</th><th>Согласие</th><th>Светофор</th><th>ATR, %</th><th>Стоп</th><th>Цель</th><th>R:R чистый</th></tr>${rows.map((r) => `<tr data-i="${results.indexOf(r)}" style="cursor:pointer"><td><b>${esc(r.name)}</b></td><td>${MARKET[r.market]}</td><td>${r.dir === 'long' ? 'Long' : 'Short' + (r.needMargin ? ' (маржа)' : '')}</td><td>${px(r.price)}</td><td>${nf(r.consensus * 100, 0)} %</td><td>${dots(r.lights)}</td><td>${nf(r.atrPct, 2)}</td><td>${px(r.stop)}</td><td>${px(r.tp)}</td><td>${nf(r.rr, 2)}</td></tr>`).join('')}</table></div>` : '<p>Сейчас нет активов, которые проходят все проверки на этом горизонте. Это нормальный результат: рынок не всегда даёт чёткие входы.</p>'}
-  <div id="ogD"></div><p class="hint">Нажмите на строку, чтобы открыть карточку. Результат не гарантирует прибыль и не является инвестиционной рекомендацией.</p>`);
+  <div id="ogD"></div>${panelHtml()}<p class="hint">Нажмите на строку, чтобы открыть карточку. Результат не гарантирует прибыль и не является инвестиционной рекомендацией.</p>`);
   $('ogX').onclick = close; $('ogAgain').onclick = startAll;
   $('ogH').onclick = (e) => { const k = e.target.dataset && e.target.dataset.hz; if (k && state.by[k]) { state.hz = k; state.filter = 'all'; showResults(); } };
   $('ogF').onclick = (e) => { const m = e.target.dataset && e.target.dataset.m; if (m) { state.filter = m; showResults(); } };
   $('ogDir').onclick = (e) => { const d = e.target.dataset && e.target.dataset.d; if (d) { state.dir = d; showResults(); } };
+  $('ogW').onchange = (e) => {
+    const k = e.target.dataset && e.target.dataset.w; if (!k) return;
+    const cur2 = loadWatch(localStorage); cur2[k] = e.target.checked; saveWatch(localStorage, cur2);
+    window.dispatchEvent(new CustomEvent('ig-watch', { detail: { key: k, on: e.target.checked } }));
+  };
 }
 
 // Кнопка стоит в шапке сразу после «Анализ». Клик не должен доходить до обработчика вкладок, у кнопки нет своей вкладки.

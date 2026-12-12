@@ -2,6 +2,7 @@
 import './alertfix.js';
 import './closeform.js';
 import './overview.js';
+import './autoscan.js';
 import './cabinet.js';
 import './fxtrade.js';
 import './jsync.js';
