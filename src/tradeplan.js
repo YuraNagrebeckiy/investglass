@@ -1,5 +1,5 @@
 // Блок «Расчёт на вашу сумму» в карточке актива из «Общего анализа»: сумма, брокер или биржа, комиссия, перенос позиции, налог, риск-менеджмент
-// с жёсткими лимитами, пояснения простыми словами, инструкция по заявкам у брокера и фиксация сделки в журнале вместе с рекомендацией.
+// (свои деньги без плеча: предупреждения, плечо, шорт и строгий режим: жёсткие лимиты), пояснения простыми словами, инструкция по заявкам у брокера и фиксация сделки в журнале вместе с рекомендацией.
 // Тариф брокера, ставки переноса и налога берутся из config/fees.json, config/margin.json и config/tax.json: выбирать нужно только тариф.
 import * as journal from './journal.js';
 import { lastRun, HZ } from './engine/scan.js';
@@ -57,8 +57,10 @@ function formHtml(r) {
        ${r.dir === 'short' ? `<label>Сколько ночей вы планируете держать шорт (0 — закрою в тот же день до конца торгов)<input id="tpNights" type="number" min="0" step="1" value="${esc(nights)}"></label><p class="hint">Для режима «${esc(HZ[r.horizon].label.toLowerCase())}» по умолчанию ${NIGHTS[r.horizon] ?? 0} ноч. Каждая ночь с открытым шортом стоит денег, внутри дня перенос обычно бесплатен.</p>` : ''}`;
   return `<div id="tpBox" style="margin-top:18px;padding:12px 14px;border-radius:16px;background:var(--kpi,rgba(120,140,170,.12))">
   <h3 style="margin-top:0">Расчёт на вашу сумму</h3>
-  <p class="hint">Что указать: <b>сумму</b> — весь капитал на счёте, а не размер позиции; <b>риск на сделку</b> — какую долю капитала вы готовы потерять, если сработает стоп (обычно 0,5–1 %); <b>тариф</b> — ваш реальный тариф у брокера. Остальное (комиссии брокера и биржи, абонентская плата, перенос позиции, НДФЛ) подставится само. Приложение посчитает объём, стоп и цель, проверит жёсткие лимиты (риск на сделку не выше ${LIMITS.maxRiskPct} %, суммарный риск открытых позиций не выше ${LIMITS.maxOpenRiskPct} %), объяснит каждое число и покажет, как выставить заявки у брокера.</p>
+  <p class="hint">Что указать: <b>сумму</b> — весь капитал на счёте, а не размер позиции; <b>риск на сделку</b> — какую долю капитала вы готовы потерять, если сработает стоп (обычно 0,5–1 %); <b>тариф</b> — ваш реальный тариф у брокера. Остальное (комиссии брокера и биржи, абонентская плата, перенос позиции, НДФЛ) подставится само. Приложение посчитает объём, стоп и цель, проверит риск и свободные деньги, объяснит каждое число и покажет, как выставить заявки у брокера.</p>
+  <p class="hint">Покупка своими деньгами без плеча: вы можете войти хоть на всю сумму (поставьте риск 100 %, объём ограничится вашими деньгами), а превышение осторожных ${LIMITS.maxRiskPct} % на сделку и ${LIMITS.maxOpenRiskPct} % суммарно по открытым позициям покажется предупреждением. С плечом, в шорт (бумаги в долг у брокера) и в строгом режиме эти лимиты жёсткие. Жёстко всегда проверяется одно: хватает ли свободных денег (капитал минус то, что уже занято открытыми позициями журнала).</p>
   <div class="two"><label>Сумма на счёте, ${cur}<input id="tpEq" type="number" step="any" min="0" value="${esc(eq)}"></label><label>Риск на сделку, %<input id="tpRisk" type="number" step="0.1" min="0.1" value="${esc(p.risk || 1)}"></label></div>
+  <label style="display:flex;gap:8px;align-items:center"><input id="tpStrict" type="checkbox"${p.strict ? ' checked' : ''}> Строгий режим: жёсткие лимиты риска даже для своих денег</label>
   ${venue}
   <button class="btn sm" id="tpCalc" type="button">Рассчитать</button>
   <div id="tpOut" style="margin-top:10px"></div></div>`;
@@ -88,14 +90,30 @@ function verdictHtml(v) {
   return `<div style="margin:10px 0;padding:10px 12px;border-radius:12px;background:rgba(120,140,170,.14)"><b class="${color}">${esc(v.title)}</b>${v.reasons.length ? '<ul>' + v.reasons.map((x) => `<li>${esc(x)}</li>`).join('') + '</ul>' : ''}<p class="hint" style="margin:4px 0 0">${esc(v.advice)}</p></div>`;
 }
 
+// Обучающий блок про запас денег: что обязательно, а что только осторожная привычка, и сколько уходит в эту сделку.
+export function reserveHtml(res, equity, cur) {
+  const used = equity > 0 ? (res.p.margin / equity) * 100 : 0, rest = Math.max(0, 100 - used);
+  const head = `В эту сделку уходит ${nf(used, 0)} % капитала, остаётся ${nf(rest, 0)} % (с учётом других открытых записей журнала свободно ${nf(res.free)} ${cur}).`;
+  const own = res.own
+    ? '<p><b>Покупка своими деньгами без плеча.</b> Правила брокера и биржи не требуют оставлять запас: войти можно на всю сумму. Запас здесь только ваша осторожность, фиксированного «правильного» процента нет.</p>'
+    : '<p><b>Плечо или шорт.</b> Здесь запас не привычка, а обязательная часть: брокер блокирует обеспечение, и если свободных денег не хватает при движении цены против вас, позицию могут закрыть принудительно, не дожидаясь вашего стопа. Размер обеспечения зависит от бумаги и тарифа, уточните его у брокера.</p>';
+  return `<details><summary>Сколько денег оставить в запасе и зачем</summary><p class="hint">${esc(head)}</p>${own}<ul>
+  <li><b>Комиссии и округление до лота.</b> Эти суммы небольшие (обычно доли процента), для них хватает нескольких процентов, а не десятков.</li>
+  <li><b>Следующая идея.</b> Если всё вложено в одну сделку, на новый сигнал денег нет, а закрывать первую приходится вынужденно. Приложение также не даст открыть сделку, если свободных денег не хватает.</li>
+  <li><b>План докупки.</b> Если вы заранее решили докупать на откате, оставьте на это конкретную сумму и запишите условие. Докупка «потому что стало дешевле» без плана превращает ограниченный убыток в большой.</li>
+  <li><b>Налог и непредвиденные расходы.</b> Налог с прибыли придётся оплатить деньгами, а не бумагами. Деньги, которые вам понадобятся в ближайшие месяцы, на рынке держать не стоит.</li></ul>
+  <p class="hint">Запас не защищает от убытка по стопу: убыток считается от расстояния до стопа, а не от суммы позиции. Он защищает от вынужденных действий.</p></details>`;
+}
+
 function calc() {
   const r = current, crypto = r.market === 'crypto', cur = currencyOf(r.market), out = $('tpOut');
   const equity = parseFloat($('tpEq').value), riskPct = parseFloat(String($('tpRisk').value).replace(',', '.')), lev = crypto ? Math.max(1, parseFloat($('tpLev').value) || 1) : 1;
+  const strict = !!($('tpStrict') && $('tpStrict').checked);
   const fee = feeFor(r);
   if (!(equity > 0)) { out.innerHTML = '<p class="bad">Введите сумму больше нуля.</p>'; return; }
   const nEl = $('tpNights'), nights = nEl ? Math.max(0, Math.round(parseFloat(nEl.value) || 0)) : 0;
   const carry = !crypto && r.dir === 'short' ? { cfg: marginOf(fee.venue), nights, keyRate: rates && rates.keyRate ? rates.keyRate.value : null } : null;
-  const res = buildPosition(r, { equity, riskPct, feeRate: fee.rate, leverage: lev, borrowDaily: crypto && lev > 1 && fees && fees.crypto && fees.crypto.okx ? fees.crypto.okx.borrowDailyUSDT : 0, open: journal.all(), cfg: HZ[r.horizon], carry });
+  const res = buildPosition(r, { equity, riskPct, feeRate: fee.rate, leverage: lev, strict, borrowDaily: crypto && lev > 1 && fees && fees.crypto && fees.crypto.okx ? fees.crypto.okx.borrowDailyUSDT : 0, open: journal.all(), cfg: HZ[r.horizon], carry });
   const p = res.p, L = res.levels || { entry: r.price, stop: p.stop, tp: p.tp };
   const tx = taxPlan({ market: r.market, rewardNet: p.rewardNet, records: journal.all(), cfg: taxCfg, net: (x) => { const q = journal.resultOf(x); return q ? q.net : 0; } });
   const verdict = recommend(res);
@@ -110,14 +128,15 @@ function calc() {
   const taxNote = taxCfg && tx.kind === 'ndfl' ? `<details><summary>Налоговая справка</summary><p class="hint">${esc(taxCfg.securities.applies)} ${esc(taxCfg.agent)} ${esc(taxCfg.notIncluded)} Льготы: ${taxCfg.exemptions.map(esc).join(' ')} Источники: ${taxCfg.securities.sources.filter((s) => /^https:\/\//.test(s.url)).map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>`).join('; ')}.</p></details>` : '';
   const checks = `<ul>${res.checks.map((c) => `<li>${c.ok ? '✅' : c.hard ? '⛔' : '⚠️'} ${esc(c.text)}</li>`).join('')}</ul>`;
   const orisk = res.checks.find((c) => c.id === 'openRisk'), ops = orisk && !orisk.ok ? openPositions(journal.all(), cur) : [];
-  const opsHtml = ops.length ? `<details open><summary>Какие записи занимают лимит риска</summary><div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Убыток по стопу</th><th>Открыта</th></tr>${ops.map((x) => `<tr><td>${esc(x.symbol)}</td><td>${esc(x.dir)}</td><td>${nf(x.loss)} ${cur}</td><td>${esc(String(x.ts || '').slice(0, 10))}</td></tr>`).join('')}</table></div><p class="hint">Если позиция уже закрыта у брокера, закройте её и в журнале кнопкой «Закрыть»: лимит освободится. Если позиция ещё открыта, новую сделку по правилам открывать нельзя.</p></details>` : '';
+  const opsHtml = ops.length ? `<details open><summary>Какие записи занимают риск и деньги</summary><div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Убыток по стопу</th><th>Открыта</th></tr>${ops.map((x) => `<tr><td>${esc(x.symbol)}</td><td>${esc(x.dir)}</td><td>${nf(x.loss)} ${cur}</td><td>${esc(String(x.ts || '').slice(0, 10))}</td></tr>`).join('')}</table></div><p class="hint">Если позиция уже закрыта у брокера, закройте её и в журнале кнопкой «Закрыть»: риск и деньги освободятся. Если позиция ещё открыта, помните, что при срабатывании всех стопов вы потеряете сумму из этой таблицы вместе с новой сделкой. ${res.own ? 'Со своими деньгами без плеча это предупреждение, решение за вами.' : 'С плечом, в шорт и в строгом режиме новую сделку открывать нельзя.'}</p></details>` : '';
   const expl = res.qty > 0 ? `<details open><summary>Что означают эти цифры</summary><dl>${explain(r, res, cur).map((e) => `<dt><b>${esc(e.t)}</b></dt><dd>${esc(e.d)}</dd>`).join('')}</dl></details>` : '';
+  const reserve = res.qty > 0 ? reserveHtml(res, equity, cur) : '';
   const m = marginOf(fee.venue);
   const steps = res.qty > 0 ? `<details><summary>Как выставить заявки у брокера по шагам</summary><ol>${brokerSteps(r, res, { brokerName: fee.broker ? fee.broker.name : '', intradayNote: m && m.intraday ? 'шорт, закрытый в тот же торговый день, бесплатен: ' + m.intraday + '.' : '' }).map((s) => `<li>${esc(s)}</li>`).join('')}</ol><p class="hint">Названия кнопок в приложениях брокеров меняются: ориентируйтесь на смысл заявки и на справку брокера.</p></details>` : '';
   const lot = res.spec ? '' : '<p class="hint">Размер лота и шаг цены по этой бумаге не загружены: заявка может требовать количества, кратного лоту. Уточните у брокера.</p>';
-  const btn = res.ok ? '<button class="btn" id="tpFix" type="button">Зафиксировать в журнале</button>' : '<p class="bad"><b>Запись в журнал недоступна:</b> не пройдены жёсткие проверки (⛔). Измените сумму или риск, лимиты обойти нельзя.</p>';
-  out.innerHTML = verdictHtml(verdict) + table + taxNote + checks + opsHtml + expl + steps + lot + btn + '<div id="tpMsg" class="hint" style="margin-top:6px"></div>';
-  savePrefs({ equity: { ...(prefs().equity || {}), [cur]: equity }, risk: riskPct, ...(crypto ? { exchange: $('tpEx').value, ord: $('tpOrd').value, lev } : { broker: $('tpBr').value, ...(nEl ? { nights, nightsFor: r.horizon } : {}) }) });
+  const btn = res.ok ? '<button class="btn" id="tpFix" type="button">Зафиксировать в журнале</button>' : '<p class="bad"><b>Запись в журнал недоступна:</b> не пройдены обязательные проверки (⛔). Измените сумму или риск, а если не хватает свободных денег, закройте позицию в журнале.</p>';
+  out.innerHTML = verdictHtml(verdict) + table + taxNote + checks + opsHtml + expl + reserve + steps + lot + btn + '<div id="tpMsg" class="hint" style="margin-top:6px"></div>';
+  savePrefs({ equity: { ...(prefs().equity || {}), [cur]: equity }, risk: riskPct, strict, ...(crypto ? { exchange: $('tpEx').value, ord: $('tpOrd').value, lev } : { broker: $('tpBr').value, ...(nEl ? { nights, nightsFor: r.horizon } : {}) }) });
   const f = $('tpFix'); if (f) f.onclick = () => fix(f);
 }
 
