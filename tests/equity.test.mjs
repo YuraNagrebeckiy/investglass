@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addPoint, slice, stats, chartModel, MAX_PTS } from '../src/engine/equity.js';
+import { addPoint, slice, stats, chartModel, due, AUTO_MS, MAX_PTS } from '../src/engine/equity.js';
 
 test('точка не чаще раза в 20 секунд: внутри окна заменяется последняя; новая стартовая операция обнуляет историю', () => {
   let h = addPoint(null, 1000, 100000, 100000, 's1');
@@ -25,4 +25,11 @@ test('период, итоги и координаты диаграммы', () =
   const m = chartModel(pts);
   assert.ok(m.total.startsWith('M28.0,') && m.external.includes('L')); assert.equal(m.lo, 100); assert.equal(m.hi, 110);
   assert.equal(chartModel([pts[0]]), null);
+});
+
+test('плановая точка: пора, если истории нет или прошло 30 минут', () => {
+  assert.equal(AUTO_MS, 1800000);
+  assert.ok(due(null, 5)); assert.ok(due({ pts: [] }, 5));
+  const h = { pts: [[0, 1, 1]] };
+  assert.ok(!due(h, 1799000)); assert.ok(due(h, 1800000));
 });
