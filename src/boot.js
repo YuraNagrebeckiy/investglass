@@ -2,6 +2,7 @@
 import './alertfix.js';
 import './closeform.js';
 import './overview.js';
+import './cabstocks.js';
 import './cabinet.js';
 import './tradeplan.js';
 import './tickernews.js';
