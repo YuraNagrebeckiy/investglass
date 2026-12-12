@@ -5,7 +5,9 @@ import { newState, addBroker, topUp, deposit, withdraw, taxOwed, maxWithdraw, wi
 import { CURRENCIES, quote, fxHoldings, selfTaxOwed, paySelfTax } from './engine/fxops.js';
 import { loadState, portfolio } from './engine/core.js';
 import { withMeta, ageText } from './engine/quotes.js';
+import { addCryptoBroker, tradeHoldings } from './engine/tradeops.js';
 import { store } from './ledgerstore.js';
+import { tradePrices } from './jsync.js';
 import * as journal from './journal.js';
 import { plugins } from './cabplug.js';
 import * as moex from './data/moex.js';
@@ -56,9 +58,11 @@ function render() {
   rollYears();
   const list = (fees && fees.brokers) || [], held = fxHoldings(state, quotes), c = ctx();
   const priced = plugins.filter((p) => p.prices), prices = Object.assign({}, ...priced.map((p) => p.prices()));
-  const extra = plugins.filter((p) => !p.prices && p.valueOf).reduce((a, p) => a + p.valueOf(state), 0);
-  const m = portfolio(state, { quotes, prices, extra });
-  const labels = { start: 'Старт', topup: 'Пополнение', deposit: 'Завод', withdraw: 'Вывод', tax: 'Налог', trade: 'Сделка', fxbuy: 'Покупка валюты', fxsell: 'Продажа валюты', selftax: 'Налог по валюте' };
+  const trades = tradeHoldings(state, tradePrices, quotes), tradesValue = trades.reduce((a, h) => a + h.value, 0), tradesPnl = trades.reduce((a, h) => a + (h.pnl || 0), 0);
+  const extra = plugins.filter((p) => !p.prices && p.valueOf).reduce((a, p) => a + p.valueOf(state), 0) + tradesValue;
+  const m = portfolio(state, { quotes, prices, extra, extraPnl: tradesPnl });
+  const cryptoList = Object.entries((fees && fees.crypto) || {}).map(([id, o]) => ({ id, name: (o && o.name) || id }));
+  const labels = { start: 'Старт', topup: 'Пополнение', deposit: 'Завод', withdraw: 'Вывод', tax: 'Налог', trade: 'Сделка', fxbuy: 'Покупка валюты', fxsell: 'Продажа валюты', selftax: 'Налог по валюте', tradeopen: 'Покупка (журнал)', tradeclose: 'Закрытие сделки' };
   plugins.forEach((p) => Object.assign(labels, p.opLabels || {}));
   const free = list.filter((b) => b.id !== 'custom' && !state.brokers.some((x) => x.brokerId === b.id));
   const kpi = (t, v, cls = '') => `<div class="k"><small>${t}</small><b class="${cls}">${v}</b></div>`;
@@ -66,9 +70,9 @@ function render() {
   const qWarn = CURRENCIES.filter((x) => quotes[x] && !quotes[x].live).map((x) => `Курс ${x} не биржевой (${quotes[x].src}): оценка портфеля и сделки по нему приблизительны.`);
   const years = Object.keys(state.selfTax || {}).filter((y) => selfTaxOwed(state, y) > 0);
   const qLine = Object.keys(quotes).length ? CURRENCIES.filter((x) => quotes[x]).map((x) => `${x}: покупка ${num4(quotes[x].ask)} ₽, продажа ${num4(quotes[x].bid)} ₽ (${quotes[x].live ? 'биржа, получен ' + ageText(Date.now() - quotes[x].fetched) : 'не биржевой, данные ' + (quotes[x].asOf ? ageText(Date.now() - quotes[x].asOf) : 'время неизвестно')})`).join('; ') + (qInfo.source ? '. Источник курса: ' + esc(qInfo.source) : '') + (qInfo.at ? ', обновлено ' + new Date(qInfo.at).toLocaleTimeString('ru-RU') : '') : (qInfo.t ? 'Курсы не загрузились: ' + esc(qInfo.err || 'нет ответа') : 'Курсы загружаются…');
-  const bal = (o) => (o.bal ? Object.keys(o.bal.after).concat(Object.keys(o.bal.before)).filter((k, i, a) => a.indexOf(k) === i).map((k) => `${k.replace('STK:', '')} ${num4(o.bal.before[k] || 0)} → ${num4(o.bal.after[k] || 0)}`).join('; ') : '');
+  const bal = (o) => (o.bal ? Object.keys(o.bal.after).concat(Object.keys(o.bal.before)).filter((k, i, a) => a.indexOf(k) === i).map((k) => `${k.replace('STK:', '').replace(/^POS:.*/, 'в сделке')} ${num4(o.bal.before[k] || 0)} → ${num4(o.bal.after[k] || 0)}`).join('; ') : '');
   sec.innerHTML = `<div class="card glass"><h2>Кабинет</h2>
-  <p class="hint">Игровой счёт: всё считается как в жизни, но деньги виртуальные, реальные заявки не отправляются. Старт 100 000 ₽ в кошельке. Деньги нужно завести на счёт брокера, прежде чем покупать на них. При выводе брокер удерживает НДФЛ с прибыли по ценным бумагам; с валютных сделок налог платите сами. Облигации и крипта появятся в следующих обновлениях.</p>
+  <p class="hint">Игровой счёт: всё считается как в жизни, но деньги виртуальные, реальные заявки не отправляются. Старт 100 000 ₽ в кошельке. Деньги нужно завести на счёт брокера, прежде чем покупать на них. При выводе брокер удерживает НДФЛ с прибыли по ценным бумагам; с валютных сделок налог платите сами. Облигации появятся в следующем обновлении. Крипта, акции, фонды и металлы покупаются в разделе «Анализ» по кнопке «Купить», валюта в разделе «Валюты».</p>
   <h3>Общий капитал</h3>
   <div class="kpis">${kpi('Общая стоимость портфеля', rub(m.total))}${kpi('Свободные средства', rub(m.freeRub))}${kpi('Вложено в активы', rub(m.invested))}${kpi('Вложено извне', rub(m.external))}${kpi('Чистая прибыль', sg(m.net), cls(m.net))}${kpi('Доходность', (m.returnPct > 0 ? '+' : m.returnPct < 0 ? '−' : '') + Math.abs(m.returnPct).toFixed(2).replace('.', ',') + ' %', cls(m.returnPct))}</div>
   <div class="kpis">${kpi('Реализованная прибыль или убыток', sg(m.realized), cls(m.realized))}${kpi('Нереализованная', sg(m.unrealized), cls(m.unrealized))}${kpi('Комиссии', rub(m.fees))}${kpi('Налоги уплачены', rub(m.taxesPaid))}${kpi('Налоги к уплате', rub(m.taxesOwed))}</div>
@@ -84,15 +88,17 @@ function render() {
   <h3>Брокеры</h3>
   ${state.brokers.length ? '' : '<p class="hint">Брокеров пока нет. Добавьте того, у кого у вас реальный счёт: комиссии и тарифы будут считаться по нему.</p>'}
   ${free.length ? `<div class="row"><select id="cabBrk" style="max-width:320px">${free.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}</select><button class="btn sm" id="cabBrkGo">Добавить брокера</button></div>` : ''}
+  ${!state.brokers.some((b) => b.kind === 'crypto') && cryptoList.length ? `<div class="row"><select id="cabCry" style="max-width:320px">${cryptoList.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}</select><button class="btn sm" id="cabCryGo">Добавить брокера по крипте</button></div><p class="hint">Брокер по крипте один: на его счёте рубли и доллары (USDT равен USD). Рубли заводите на счёт здесь, доллары покупайте в разделе «Валюты» на этот счёт, крипта покупается в «Анализе».</p>` : ''}
   ${state.brokers.map((b) => {
-    const owed = taxOwed(b), hs = held.filter((h) => h.key === b.key);
-    return `<div class="card glass" style="margin:8px 0"><b>${esc(b.name)}</b>
-    <div class="kpis">${kpi('Рубли на счёте', rub(b.cash.RUB))}${kpi('Заведено', rub(b.deposited))}${kpi('Выведено', rub(b.withdrawn))}${kpi('Результат по бумагам за ' + b.year, sg(b.realizedYtd))}${kpi('Налог к удержанию', rub(owed))}</div>
+    const owed = taxOwed(b), hs = held.filter((h) => h.key === b.key), ps = trades.filter((h) => h.key === b.key);
+    return `<div class="card glass" style="margin:8px 0"><b>${esc(b.name)}</b>${b.kind === 'crypto' ? ' <small>(брокер по крипте)</small>' : ''}
+    <div class="kpis">${kpi('Рубли на счёте', rub(b.cash.RUB))}${b.kind === 'crypto' || b.cash.USD ? kpi('USD (USDT)', num4(b.cash.USD || 0)) : ''}${kpi('Заведено', rub(b.deposited))}${kpi('Выведено', rub(b.withdrawn))}${kpi('Результат по бумагам за ' + b.year, sg(b.realizedYtd))}${kpi('Налог к удержанию', rub(owed))}</div>
     <div class="row"><input data-amt="${esc(b.key)}" type="number" inputmode="decimal" step="any" min="0" placeholder="Сумма, ₽" style="max-width:200px"><button class="btn sm" data-dep="${esc(b.key)}">Завести</button><button class="btn sm ghost" data-wd="${esc(b.key)}">Вывести</button></div>
     <p class="hint" data-prev="${esc(b.key)}">Можно вывести не больше ${rub(maxWithdraw(b))}: остаток за вычетом налога. Выводятся только рубли: валюту и бумаги сначала нужно продать.</p>
     <h3 style="margin-top:12px">Валюта</h3>
     <p class="hint">Покупка и продажа валюты находится в разделе «Валюты».</p>
     ${hs.length ? `<div class="scroll"><table><tr><th>Валюта</th><th>Количество</th><th>Средняя цена</th><th>Стоит сейчас</th><th>Результат</th></tr>${hs.map((h) => `<tr><td>${h.cur}</td><td>${num4(h.qty)}</td><td>${h.avg ? num4(h.avg) + ' ₽' : '—'}</td><td>${h.value != null ? rub(h.value) : '—'}</td><td>${h.pnl != null ? sg(h.pnl) : '—'}</td></tr>`).join('')}</table></div>` : '<p class="hint">Валюты на этом счёте пока нет.</p>'}
+    ${ps.length ? `<h3 style="margin-top:12px">Открытые сделки</h3><div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Вход</th><th>Цена сейчас</th><th>Маржа</th><th>Стоит, ₽</th><th>Результат, ₽</th></tr>${ps.map((h) => `<tr><td>${esc(h.symbol)}</td><td>${h.dir === 'short' ? 'Short' : 'Long'}</td><td>${num4(h.entry)}</td><td>${h.price ? num4(h.price) : '—'}</td><td>${num4(h.margin)} ${h.cur === 'USD' ? 'USD' : '₽'}</td><td>${rub(h.value)}</td><td>${h.pnl != null ? sg(h.pnl) : '—'}</td></tr>`).join('')}</table></div>` : ''}
     ${plugins.map((p) => (p.brokerHtml ? p.brokerHtml(b, c) : '')).join('')}</div>`;
   }).join('')}
   ${state.brokers.length ? `<p class="hint">${qLine}. Покупка идёт по цене продавца, продажа по цене покупателя: разница плюс комиссия — ваша цена входа в сделку.</p>` : ''}
@@ -102,6 +108,7 @@ function render() {
   <div class="note">Это учебная симуляция, не налоговая консультация. Реальный порядок удержания налога зависит от договора с брокером.</div></div>`;
   $('cabTopGo').onclick = () => act((s) => topUp(s, num('cabTop')), 'Кошелёк пополнен.');
   const bg = $('cabBrkGo'); if (bg) bg.onclick = () => { const id = $('cabBrk').value, b = list.find((x) => x.id === id); act((s) => addBroker(s, { brokerId: id, name: b ? b.name : id }), 'Брокер добавлен.'); };
+  const cg = $('cabCryGo'); if (cg) cg.onclick = () => { const id = $('cabCry').value, o = cryptoList.find((x) => x.id === id); act((s) => addCryptoBroker(s, { brokerId: id, name: o ? o.name : id }), 'Брокер по крипте добавлен.'); };
   sec.querySelectorAll('[data-dep]').forEach((x) => { x.onclick = () => act((s) => deposit(s, x.dataset.dep, amt(x.dataset.dep)), 'Деньги заведены на счёт брокера.'); });
   sec.querySelectorAll('[data-wd]').forEach((x) => { x.onclick = () => act((s) => withdraw(s, x.dataset.wd, amt(x.dataset.wd)), (c) => (c.tax > 0 ? 'Выведено, брокер удержал налог ' + rub(c.tax) + '.' : 'Выведено, налог не удерживался.')); });
   sec.querySelectorAll('[data-amt]').forEach((x) => { x.oninput = () => { const b = state.brokers.find((q) => q.key === x.dataset.amt), a = parseFloat(x.value), p = sec.querySelector(`[data-prev="${x.dataset.amt}"]`); if (b && p && a > 0) p.textContent = `При выводе ${rub(a)} налог составит ${rub(withdrawTax(b, a))}; на кошелёк придёт ${rub(a)}, со счёта спишется ${rub(a + withdrawTax(b, a))}.`; }; });

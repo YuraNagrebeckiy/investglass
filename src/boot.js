@@ -4,6 +4,8 @@ import './closeform.js';
 import './overview.js';
 import './cabinet.js';
 import './fxtrade.js';
+import './jsync.js';
+import './buy.js';
 import './tradeplan.js';
 import './tickernews.js';
 import './reportalert.js';

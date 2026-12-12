@@ -28,13 +28,14 @@ export function migrate(s) {
   return n;
 }
 
-// Остатки по всем счетам в одном списке: деньги по валютам и количество бумаг (ключ STK:тикер).
+// Остатки по всем счетам в одном списке: деньги по валютам, количество бумаг (ключ STK:тикер) и маржа открытых сделок (ключ POS:номер).
 export function snapshot(s) {
   const o = {}, add = (k, v) => { if (v) o[k] = r8((o[k] || 0) + v); };
   add('RUB', s.wallet.RUB);
   for (const b of s.brokers) {
     for (const [c, v] of Object.entries(b.cash || {})) add(c, v);
     for (const [id, p] of Object.entries(b.stocks || {})) add('STK:' + id, p.qty);
+    for (const [id, p] of Object.entries(b.positions || {})) add('POS:' + id, p.margin);
   }
   return o;
 }
@@ -46,6 +47,7 @@ export function invariants(s) {
   for (const b of s.brokers) {
     for (const [c, v] of Object.entries(b.cash || {})) chk(v, `${b.name}, ${c}`);
     for (const [id, p] of Object.entries(b.stocks || {})) chk(p.qty, `${b.name}, ${id}`);
+    for (const [id, p] of Object.entries(b.positions || {})) chk(p.margin, `${b.name}, позиция ${p.symbol}`);
   }
   return bad;
 }
@@ -74,7 +76,7 @@ export function commit(prev, res, meta = {}) {
   if (added <= 0 && !structural) return { error: 'Операция не оставила записи в журнале.' };
   const fresh = s.ops.slice(0, Math.max(0, added));
   const fp = JSON.stringify(fresh.map((o) => [o.type, o.amount, o.asset || '', o.qty || 0, o.broker || '']));
-  if (p.last && p.last.fp === fp && now - p.last.t < DUP_MS) return { error: 'Такая же операция только что проведена.', duplicate: true };
+  if (fresh.length && p.last && p.last.fp === fp && now - p.last.t < DUP_MS) return { error: 'Такая же операция только что проведена.', duplicate: true };
   const bad = invariants(s);
   if (bad.length) return { error: 'Операция отклонена: ' + bad[0] + '.' };
   const diff = changed(snapshot(p), snapshot(s));
@@ -113,7 +115,7 @@ export function loadState(store, makeNew) {
 
 // Общий портфель в рублях. Деньги в каждой валюте считаются один раз: рубли по курсу 1, валюта по цене продажи (bid), бумаги по последней цене.
 // Если курса или цены нет, оценка идёт по цене покупки и в warnings появляется предупреждение.
-export function portfolio(s, { quotes = {}, prices = {}, extra = 0 } = {}) {
+export function portfolio(s, { quotes = {}, prices = {}, extra = 0, extraPnl = 0 } = {}) {
   const warnings = [], free = {};
   const add = (c, v) => { free[c] = r8((free[c] || 0) + v); };
   add('RUB', s.wallet.RUB);
@@ -135,7 +137,7 @@ export function portfolio(s, { quotes = {}, prices = {}, extra = 0 } = {}) {
   const stocksRub = r2(stocks.reduce((a, h) => a + h.value, 0)), stockPnl = r2(stocks.reduce((a, h) => a + (h.pnl || 0), 0));
   const freeRub = r2(rows.reduce((a, r) => a + r.rub, 0)), invested = r2(stocksRub + extra), total = r2(freeRub + invested);
   const owedBroker = r2(s.brokers.reduce((a, b) => a + taxOwed(b), 0)), owedSelf = selfTaxTotal(s);
-  const t = s.totals || { fees: 0, taxes: 0, realized: 0 }, unrealized = r2(fxPnl + stockPnl);
+  const t = s.totals || { fees: 0, taxes: 0, realized: 0 }, unrealized = r2(fxPnl + stockPnl + extraPnl);
   const net = r2(total - s.external - owedBroker - owedSelf);
   return {
     total, freeRub, invested, stocksRub, rows, stocks, warnings, external: s.external,
