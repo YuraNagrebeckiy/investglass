@@ -1,5 +1,6 @@
 // Точка входа на графике: линии плана (вход, стоп, тейк), маркер входа по сигналу светофора и открытые позиции
 // из журнала с текущим результатом. Подключается поверх графика, ничего не меняя в остальных модулях.
+// При создании графика актива сообщает о нём событием ig-chart (для перетаскивания стопа и тейка, stopmove.js).
 import { chartData, assetKey } from './draw.js';
 import { readPlan, openPositions, buildEntry } from './entrylines.js';
 
@@ -44,6 +45,7 @@ function patch(LW) {
         st.timer = setInterval(() => apply(st), 600);
         cur = st;
         setTimeout(() => apply(st), 250);
+        try { window.dispatchEvent(new CustomEvent('ig-chart', { detail: { el, chart: ch, series: s } })); } catch { /* слушатели не обязательны */ }
       }
       return s;
     };

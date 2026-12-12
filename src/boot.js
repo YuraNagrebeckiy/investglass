@@ -1,6 +1,7 @@
 // Подключает проверку связи, кнопки «Фонды MOEX» и «Металлы» в разделе анализа, карточку актива, точку входа на графике и пометку об источнике данных.
 import './alertfix.js';
 import './closeform.js';
+import './stopmove.js';
 import './overview.js';
 import './autoscan.js';
 import './cabinet.js';
