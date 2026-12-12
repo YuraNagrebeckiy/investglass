@@ -1,5 +1,5 @@
 // Блок «Расчёт на вашу сумму» в карточке актива из «Общего анализа»: сумма, брокер или биржа, комиссия, перенос позиции, налог, риск-менеджмент
-// (свои деньги без плеча: предупреждения, плечо, шорт и строгий режим: жёсткие лимиты), пояснения простыми словами, инструкция по заявкам у брокера и фиксация сделки в журнале вместе с рекомендацией.
+// (свои деньги без плеча: предупреждения; заёмные средства брокера или биржи из выпадающего списка, шорт и строгий режим: жёсткие лимиты), пояснения простыми словами, инструкция по заявкам у брокера и фиксация сделки в журнале вместе с рекомендацией.
 // Тариф брокера, ставки переноса и налога берутся из config/fees.json, config/margin.json и config/tax.json: выбирать нужно только тариф.
 import * as journal from './journal.js';
 import { lastRun, HZ } from './engine/scan.js';
@@ -7,6 +7,7 @@ import { buildPosition, currencyOf, LIMITS } from './engine/position.js';
 import { taxPlan } from './engine/tax.js';
 import { NIGHTS } from './engine/margin.js';
 import { openPositions, recommend, explain, brokerSteps } from './engine/tradeguide.js';
+import { borrowOptions, borrowNote, loanPct, wipeOutPct } from './engine/borrow.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -49,16 +50,17 @@ function formHtml(r) {
   const defBroker = p.broker || (brokers.find((b) => b.id === 'vtb_base') || brokers[0] || {}).id;
   const nights = Number.isFinite(+p.nights) && p.nightsFor === r.horizon ? +p.nights : NIGHTS[r.horizon] ?? 0;
   const venue = crypto
-    ? `<div class="two"><label>Биржа<select id="tpEx">${exs.map(([k, v]) => `<option value="${esc(k)}"${k === (p.exchange || 'okx') ? ' selected' : ''}>${esc(v.name || k)}</option>`).join('')}</select></label><label>Заявка<select id="tpOrd"><option value="taker">Taker (по рынку)</option><option value="maker"${p.ord === 'maker' ? ' selected' : ''}>Maker (лимитная)</option></select></label></div><label>Плечо (1 — без плеча)<input id="tpLev" type="number" step="0.5" min="1" value="${esc(p.lev || 1)}"></label>
+    ? `<div class="two"><label>Биржа<select id="tpEx">${exs.map(([k, v]) => `<option value="${esc(k)}"${k === (p.exchange || 'okx') ? ' selected' : ''}>${esc(v.name || k)}</option>`).join('')}</select></label><label>Заявка<select id="tpOrd"><option value="taker">Taker (по рынку)</option><option value="maker"${p.ord === 'maker' ? ' selected' : ''}>Maker (лимитная)</option></select></label></div>${borrowHtml(r)}
        <details><summary>Моя ставка отличается (VIP-уровень, скидка за токен биржи)</summary><label>Своя комиссия, % за сторону<input id="tpFee" type="number" step="any" min="0" placeholder="например 0,05"></label></details>`
     : `<label>Ваш тариф<select id="tpBr">${brokers.map((b) => `<option value="${esc(b.id)}"${b.id === defBroker ? ' selected' : ''}>${esc(b.name)}${b.verify ? ' (сверьте тариф)' : ''}</option>`).join('')}</select></label>
        <div id="tpBrInfo" class="hint"></div>
        <label id="tpFeeBox" style="display:none">Своя комиссия, % за сторону (брокер и биржа вместе)<input id="tpFee" type="number" step="any" min="0" placeholder="например 0,05"></label>
-       ${r.dir === 'short' ? `<label>Сколько ночей вы планируете держать шорт (0 — закрою в тот же день до конца торгов)<input id="tpNights" type="number" min="0" step="1" value="${esc(nights)}"></label><p class="hint">Для режима «${esc(HZ[r.horizon].label.toLowerCase())}» по умолчанию ${NIGHTS[r.horizon] ?? 0} ноч. Каждая ночь с открытым шортом стоит денег, внутри дня перенос обычно бесплатен.</p>` : ''}`;
+       ${borrowHtml(r)}
+       <div id="tpNightsBox"${r.dir === 'short' ? '' : ' style="display:none"'}><label>Сколько ночей вы планируете держать ${r.dir === 'short' ? 'шорт' : 'заём'} (0 — закрою в тот же день до конца торгов)<input id="tpNights" type="number" min="0" step="1" value="${esc(nights)}"></label><p class="hint">Для режима «${esc(HZ[r.horizon].label.toLowerCase())}» по умолчанию ${NIGHTS[r.horizon] ?? 0} ноч. Каждая ночь с открытым ${r.dir === 'short' ? 'шортом' : 'займом'} стоит денег, внутри дня перенос обычно бесплатен.</p></div>`;
   return `<div id="tpBox" style="margin-top:18px;padding:12px 14px;border-radius:16px;background:var(--kpi,rgba(120,140,170,.12))">
   <h3 style="margin-top:0">Расчёт на вашу сумму</h3>
   <p class="hint">Что указать: <b>сумму</b> — весь капитал на счёте, а не размер позиции; <b>риск на сделку</b> — какую долю капитала вы готовы потерять, если сработает стоп (обычно 0,5–1 %); <b>тариф</b> — ваш реальный тариф у брокера. Остальное (комиссии брокера и биржи, абонентская плата, перенос позиции, НДФЛ) подставится само. Приложение посчитает объём, стоп и цель, проверит риск и свободные деньги, объяснит каждое число и покажет, как выставить заявки у брокера.</p>
-  <p class="hint">Покупка своими деньгами без плеча: вы можете войти хоть на всю сумму (поставьте риск 100 %, объём ограничится вашими деньгами), а превышение осторожных ${LIMITS.maxRiskPct} % на сделку и ${LIMITS.maxOpenRiskPct} % суммарно по открытым позициям покажется предупреждением. С плечом, в шорт (бумаги в долг у брокера) и в строгом режиме эти лимиты жёсткие. Жёстко всегда проверяется одно: хватает ли свободных денег (капитал минус то, что уже занято открытыми позициями журнала).</p>
+  <p class="hint">Покупка своими деньгами без плеча: вы можете войти хоть на всю сумму (поставьте риск 100 %, объём ограничится вашими деньгами), а превышение осторожных ${LIMITS.maxRiskPct} % на сделку и ${LIMITS.maxOpenRiskPct} % суммарно по открытым позициям покажется предупреждением. С заёмными средствами (выпадающий список ниже), в шорт (бумаги в долг у брокера) и в строгом режиме эти лимиты жёсткие. Жёстко всегда проверяется одно: хватает ли свободных денег (капитал минус то, что уже занято открытыми позициями журнала).</p>
   <div class="two"><label>Сумма на счёте, ${cur}<input id="tpEq" type="number" step="any" min="0" value="${esc(eq)}"></label><label>Риск на сделку, %<input id="tpRisk" type="number" step="0.1" min="0.1" value="${esc(p.risk || 1)}"></label></div>
   <label style="display:flex;gap:8px;align-items:center"><input id="tpStrict" type="checkbox"${p.strict ? ' checked' : ''}> Строгий режим: жёсткие лимиты риска даже для своих денег</label>
   ${venue}
@@ -90,6 +92,19 @@ function verdictHtml(v) {
   return `<div style="margin:10px 0;padding:10px 12px;border-radius:12px;background:rgba(120,140,170,.14)"><b class="${color}">${esc(v.title)}</b>${v.reasons.length ? '<ul>' + v.reasons.map((x) => `<li>${esc(x)}</li>`).join('') + '</ul>' : ''}<p class="hint" style="margin:4px 0 0">${esc(v.advice)}</p></div>`;
 }
 
+// Выпадающий список заёмных средств: свои деньги, 50 %, 67 %, 80 %, 90 % позиции в долг у брокера (на бирже у биржи). У шорта по акциям выбора нет: вся позиция заёмная.
+function borrowHtml(r) {
+  const crypto = r.market === 'crypto';
+  if (!crypto && r.dir === 'short') return '<p class="hint"><b>Шорт всегда в долг.</b> Вы продаёте бумаги, взятые взаймы у брокера: вся позиция заёмная, а ваши деньги служат обеспечением. Выбирать плечо здесь не нужно. Плата за перенос через ночь указана в расчёте ниже, внутри дня она обычно не берётся.</p>';
+  return `<label>${crypto ? 'Заёмные средства биржи (маржа)' : 'Заёмные средства брокера (маржинальная торговля)'}<select id="tpLev">${borrowOptions(crypto).map((o) => `<option value="${o.lev}">${esc(o.label)}</option>`).join('')}</select></label><div id="tpLevInfo" class="hint">${esc(borrowNote(1, crypto))}</div>`;
+}
+
+function borrowDetailsHtml(r, res, lev, cur) {
+  if (!(lev > 1) || !(res.qty > 0)) return '';
+  const p = res.p, crypto = r.market === 'crypto', row = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`, who = crypto ? 'у биржи' : 'у брокера';
+  return `<details open><summary>Заёмные средства в этой сделке</summary><div class="scroll"><table>${row('Размер позиции', nf(p.notional) + ' ' + cur)}${row('Свои деньги (залог)', nf(p.margin) + ' ' + cur)}${row('Заём ' + who, nf(p.notional - p.margin) + ' ' + cur + ' (' + loanPct(lev) + ' % позиции, плечо 1:' + lev + ')')}${row('Все свои деньги пропадут примерно при ' + (r.dir === 'short' ? 'росте' : 'падении') + ' цены на', nf(wipeOutPct(lev), 1) + ' %')}</table></div><p class="hint">Принудительное закрытие произойдёт раньше этой точки: ${crypto ? 'биржа' : 'брокер'} закрывает позицию, когда маржи остаётся мало${crypto ? '' : ' (минимальная маржа обычно половина начальной)'}. Ваш стоп стоит ближе, поэтому при обычной работе заявок позиция закроется по нему. Но при гэпе (цена перепрыгнула стоп) убыток выйдет больше расчётного, а с заёмными деньгами он может превысить вложенные свои. Точные пороги и ставки берите в условиях ${crypto ? 'биржи' : 'своего брокера'}.</p></details>`;
+}
+
 // Обучающий блок про запас денег: что обязательно, а что только осторожная привычка, и сколько уходит в эту сделку.
 export function reserveHtml(res, equity, cur) {
   const used = equity > 0 ? (res.p.margin / equity) * 100 : 0, rest = Math.max(0, 100 - used);
@@ -107,12 +122,12 @@ export function reserveHtml(res, equity, cur) {
 
 function calc() {
   const r = current, crypto = r.market === 'crypto', cur = currencyOf(r.market), out = $('tpOut');
-  const equity = parseFloat($('tpEq').value), riskPct = parseFloat(String($('tpRisk').value).replace(',', '.')), lev = crypto ? Math.max(1, parseFloat($('tpLev').value) || 1) : 1;
+  const equity = parseFloat($('tpEq').value), riskPct = parseFloat(String($('tpRisk').value).replace(',', '.')), lev = $('tpLev') ? Math.max(1, parseFloat($('tpLev').value) || 1) : 1;
   const strict = !!($('tpStrict') && $('tpStrict').checked);
   const fee = feeFor(r);
   if (!(equity > 0)) { out.innerHTML = '<p class="bad">Введите сумму больше нуля.</p>'; return; }
   const nEl = $('tpNights'), nights = nEl ? Math.max(0, Math.round(parseFloat(nEl.value) || 0)) : 0;
-  const carry = !crypto && r.dir === 'short' ? { cfg: marginOf(fee.venue), nights, keyRate: rates && rates.keyRate ? rates.keyRate.value : null } : null;
+  const carry = !crypto && (r.dir === 'short' || lev > 1) ? { cfg: marginOf(fee.venue), nights, keyRate: rates && rates.keyRate ? rates.keyRate.value : null } : null;
   const res = buildPosition(r, { equity, riskPct, feeRate: fee.rate, leverage: lev, strict, borrowDaily: crypto && lev > 1 && fees && fees.crypto && fees.crypto.okx ? fees.crypto.okx.borrowDailyUSDT : 0, open: journal.all(), cfg: HZ[r.horizon], carry });
   const p = res.p, L = res.levels || { entry: r.price, stop: p.stop, tp: p.tp };
   const tx = taxPlan({ market: r.market, rewardNet: p.rewardNet, records: journal.all(), cfg: taxCfg, net: (x) => { const q = journal.resultOf(x); return q ? q.net : 0; } });
@@ -135,8 +150,8 @@ function calc() {
   const steps = res.qty > 0 ? `<details><summary>Как выставить заявки у брокера по шагам</summary><ol>${brokerSteps(r, res, { brokerName: fee.broker ? fee.broker.name : '', intradayNote: m && m.intraday ? 'шорт, закрытый в тот же торговый день, бесплатен: ' + m.intraday + '.' : '' }).map((s) => `<li>${esc(s)}</li>`).join('')}</ol><p class="hint">Названия кнопок в приложениях брокеров меняются: ориентируйтесь на смысл заявки и на справку брокера.</p></details>` : '';
   const lot = res.spec ? '' : '<p class="hint">Размер лота и шаг цены по этой бумаге не загружены: заявка может требовать количества, кратного лоту. Уточните у брокера.</p>';
   const btn = res.ok ? '<button class="btn" id="tpFix" type="button">Зафиксировать в журнале</button>' : '<p class="bad"><b>Запись в журнал недоступна:</b> не пройдены обязательные проверки (⛔). Измените сумму или риск, а если не хватает свободных денег, закройте позицию в журнале.</p>';
-  out.innerHTML = verdictHtml(verdict) + table + taxNote + checks + opsHtml + expl + reserve + steps + lot + btn + '<div id="tpMsg" class="hint" style="margin-top:6px"></div>';
-  savePrefs({ equity: { ...(prefs().equity || {}), [cur]: equity }, risk: riskPct, strict, ...(crypto ? { exchange: $('tpEx').value, ord: $('tpOrd').value, lev } : { broker: $('tpBr').value, ...(nEl ? { nights, nightsFor: r.horizon } : {}) }) });
+  out.innerHTML = verdictHtml(verdict) + table + taxNote + checks + opsHtml + expl + borrowDetailsHtml(r, res, lev, cur) + reserve + steps + lot + btn + '<div id="tpMsg" class="hint" style="margin-top:6px"></div>';
+  savePrefs({ equity: { ...(prefs().equity || {}), [cur]: equity }, risk: riskPct, strict, ...(crypto ? { exchange: $('tpEx').value, ord: $('tpOrd').value } : { broker: $('tpBr').value, ...(nEl ? { nights, nightsFor: r.horizon } : {}) }) });
   const f = $('tpFix'); if (f) f.onclick = () => fix(f);
 }
 
@@ -187,6 +202,12 @@ async function mount(card) {
   card.insertAdjacentHTML('beforeend', formHtml(current));
   const b = $('tpCalc'); if (b) b.onclick = calc;
   const sel = $('tpBr'); if (sel) { sel.onchange = refreshBroker; refreshBroker(); }
+  const lv = $('tpLev');
+  if (lv) lv.onchange = () => {
+    const l = parseFloat(lv.value) || 1, info = $('tpLevInfo'), box = $('tpNightsBox');
+    if (info) info.textContent = borrowNote(l, current.market === 'crypto');
+    if (box && current.dir !== 'short') box.style.display = l > 1 ? '' : 'none';
+  };
 }
 
 if (typeof document !== 'undefined') {
