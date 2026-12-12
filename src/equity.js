@@ -7,6 +7,8 @@ import { quote, CURRENCIES } from './engine/fxops.js';
 import { tradeValue } from './engine/tradeops.js';
 import { addPoint, slice, stats, chartModel, due } from './engine/equity.js';
 import * as okx from './data/okx.js';
+import { plugins } from './cabplug.js';
+import { refreshBondData } from './bonds2.js';
 import { tradePrices } from './jsync.js';
 import * as moex from './data/moex.js';
 
@@ -24,6 +26,7 @@ async function refreshAll() {
   const s = store.read(), open = [];
   for (const b of s.brokers) for (const p of Object.values(b.positions || {})) open.push(p);
   await Promise.all([
+    refreshBondData(true).catch(() => {}),
     ...CURRENCIES.map(async (c) => {
       try { const r = await moex.fx(c, '1d'), last = r.candles[r.candles.length - 1]; if (last && last.c > 0) quotes[c] = quote(last.c, 0.0002); } catch { /* курс не получен: оценка по цене покупки */ }
     }),
@@ -36,7 +39,7 @@ async function refreshAll() {
 function sample() {
   if (!store) return;
   const s = store.read(), old = load(), start = s.ops.length && s.ops.length < 2000 ? s.ops[s.ops.length - 1].ts : (old || {}).start;
-  const p = portfolio(s, { quotes, prices: {}, extra: tradeValue(s, tradePrices, quotes) });
+  const p = portfolio(s, { quotes, prices: {}, extra: tradeValue(s, tradePrices, quotes) + plugins.filter((x) => !x.prices && x.valueOf).reduce((a, x) => a + x.valueOf(s), 0) });
   save({ ...addPoint(old, Date.now(), p.total, s.external, start), seq: s.seq });
   draw();
 }

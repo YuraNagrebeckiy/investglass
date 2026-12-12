@@ -5,6 +5,7 @@ import './overview.js';
 import './cabinet.js';
 import './fxtrade.js';
 import './jsync.js';
+import './bonds2.js';
 import './equity.js';
 import './buy.js';
 import './tradeplan.js';
