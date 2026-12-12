@@ -12,13 +12,13 @@ test('обычный расчёт: убыток с комиссиями не в�
   assert.equal(x.ok, true); assert.ok(x.qty > 0 && Number.isInteger(x.qty));
   assert.ok(x.p.lossNet <= 1000 * 1.001); assert.ok(x.p.stop < r.price && x.p.tp > r.price);
 });
-test('риск выше лимита блокирует запись', () => {
-  const x = buildPosition(r, { ...base, riskPct: 5 });
+test('риск выше лимита в строгом режиме блокирует запись', () => {
+  const x = buildPosition(r, { ...base, riskPct: 5, strict: true });
   assert.equal(x.ok, false); assert.equal(x.checks.find((c) => c.id === 'riskCap').ok, false);
 });
-test('суммарный риск открытых позиций выше лимита блокирует запись', () => {
+test('суммарный риск открытых позиций выше лимита в строгом режиме блокирует запись', () => {
   const open = [{ status: 'open', market: 'stocks', symbol: 'GAZP', dir: 'long', price: 100, stop: 90, qty: 1, plan: { lossNet: 5500 } }];
-  const x = buildPosition(r, { ...base, open });
+  const x = buildPosition(r, { ...base, open, strict: true });
   assert.equal(x.ok, false); assert.equal(x.checks.find((c) => c.id === 'openRisk').ok, false);
 });
 test('риск открытых позиций другой валюты не учитывается', () => {
