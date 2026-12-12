@@ -1,24 +1,25 @@
 // Модуль «Акции» для кабинета: список бумаг Мосбиржи, покупка и продажа лотами с комиссией тарифа, позиции с результатом.
+// Цены берутся с биржи; если биржа недоступна и список взят из сохранённой копии, это видно в интерфейсе, а каждая сделка требует подтверждения с итогом.
 import { register } from './cabplug.js';
 import { buyStock, sellStock, stockHoldings, stockValue } from './engine/stockops.js';
 import * as moex from './data/moex.js';
 
-let list = [], byId = new Map(), loadedAt = 0, err = '', loading = false;
+let list = [], byId = new Map(), loadedAt = 0, err = '', loading = false, isLive = false, busy = false;
 
 const prices = () => Object.fromEntries([...byId].map(([k, v]) => [k, v.price]));
 
-async function load(ctx) {
-  if (loading || Date.now() - loadedAt < 60000) return;
+async function load(ctx, silent = false) {
+  if (loading || (!silent && Date.now() - loadedAt < 60000)) return;
   loading = true;
   try {
-    let r;
-    try { r = await moex.stocks([1, 2, 3], { live: true }); } catch { r = await moex.stocks([1, 2, 3]); }
+    let r, live = true;
+    try { r = await moex.stocks([1, 2, 3], { live: true }); } catch { r = await moex.stocks([1, 2, 3]); live = false; }
     list = r.filter((x) => x.price > 0 && x.lot > 0).slice(0, 400);
     byId = new Map(list.map((x) => [x.id, x]));
-    err = '';
+    isLive = live; err = '';
   } catch (e) { err = e.message; }
   loadedAt = Date.now(); loading = false;
-  ctx.rerender();
+  if (!silent) ctx.rerender();
 }
 
 // Комиссия за сделку с акцией: брокер плюс биржа по тарифу из config/fees.json.
@@ -30,7 +31,7 @@ function fee(b, fees) {
 
 function brokerHtml(b, ctx) {
   const { rub, sg, num4, esc } = ctx.fmt, st = ctx.getState(), f = fee(b, ctx.fees), hs = stockHoldings(st, prices()).filter((h) => h.key === b.key);
-  const status = list.length ? '' : (err ? `<p class="hint">Список акций не загрузился: ${esc(err)}</p>` : '<p class="hint">Список акций загружается…</p>');
+  const status = list.length ? (isLive ? '' : '<p class="hint">⚠ Цены акций не с биржи, а из сохранённой копии: реальная цена может отличаться. Каждая сделка потребует отдельного подтверждения.</p>') : (err ? `<p class="hint">Список акций не загрузился: ${esc(err)}</p>` : '<p class="hint">Список акций загружается…</p>');
   return `<h3 style="margin-top:12px">Акции</h3>
   <p class="hint">Комиссия за сделку ${(f.rate * 100).toFixed(3).replace('.', ',')} % (брокер и биржа)${f.verify ? ', сверьте с вашим тарифом' : ''}. Цена исполнения: последняя цена биржи, без проскальзывания. Заявка кратна лоту. Ежемесячная плата тарифа и минимальная комиссия за поручение пока не учитываются.</p>
   ${status}
@@ -55,12 +56,23 @@ function bind(sec, ctx) {
   };
   sec.querySelectorAll('[data-sid]').forEach((x) => { x.oninput = () => info(x.dataset.sid); });
   sec.querySelectorAll('[data-slots]').forEach((x) => { x.oninput = () => info(x.dataset.slots); });
-  const trade = (key, side) => {
-    const { id, lots } = inputs(key), x = byId.get(id), b = ctx.getState().brokers.find((q) => q.key === key);
-    if (!x) { ctx.apply({ error: id ? 'Тикер ' + id + ' не найден в списке или цены ещё не загружены.' : 'Укажите тикер.' }); return; }
-    const f = fee(b, ctx.fees);
-    if (side === 'buy') ctx.apply(buyStock(ctx.getState(), key, { id: x.id, name: x.name, lots, lotSize: x.lot, price: x.price, feeRate: f.rate }), `Куплено ${lots} лот. ${x.id}.`);
-    else { const r = sellStock(ctx.getState(), key, { id: x.id, lots, price: x.price, feeRate: f.rate }); ctx.apply(r, r.gain != null ? `Продано ${lots} лот. ${x.id}, результат ${ctx.fmt.sg(r.gain)}. Налог с прибыли брокер удержит при выводе или в конце года.` : ''); }
+  const trade = async (key, side) => {
+    if (busy) return;
+    busy = true;
+    try {
+      const { id, lots } = inputs(key);
+      if (Date.now() - loadedAt > 120000) await load(ctx, true);
+      const x = byId.get(id), b = ctx.getState().brokers.find((q) => q.key === key);
+      if (!x) { ctx.apply({ error: id ? 'Тикер ' + id + ' не найден в списке или цены ещё не загружены.' : 'Укажите тикер.' }); return; }
+      const f = fee(b, ctx.fees);
+      if (lots > 0 && ctx.ask) {
+        const qty = lots * x.lot, cost = qty * x.price, fv = cost * f.rate;
+        const text = (isLive ? '' : '⚠ Цена не с биржи (сохранённая копия), реальная может отличаться. ') + `${side === 'buy' ? 'Купить' : 'Продать'} ${lots} лот. ${x.id} (${qty} шт.) по ${num4(x.price)} ₽. Сумма ${rub(cost)}, комиссия ${rub(fv)}, ${side === 'buy' ? 'спишется ' + rub(cost + fv) : 'поступит ' + rub(cost - fv)}. Подтвердить сделку?`;
+        if (!ctx.ask(text)) { ctx.apply({ error: 'Сделка отменена.' }); return; }
+      }
+      if (side === 'buy') ctx.apply(buyStock(ctx.getState(), key, { id: x.id, name: x.name, lots, lotSize: x.lot, price: x.price, feeRate: f.rate }), `Куплено ${lots} лот. ${x.id}.`);
+      else { const r = sellStock(ctx.getState(), key, { id: x.id, lots, price: x.price, feeRate: f.rate }); ctx.apply(r, r.gain != null ? `Продано ${lots} лот. ${x.id}, результат ${ctx.fmt.sg(r.gain)}. Налог с прибыли брокер удержит при выводе или в конце года.` : ''); }
+    } finally { busy = false; }
   };
   sec.querySelectorAll('[data-sbuy]').forEach((x) => { x.onclick = () => trade(x.dataset.sbuy, 'buy'); });
   sec.querySelectorAll('[data-ssell]').forEach((x) => { x.onclick = () => trade(x.dataset.ssell, 'sell'); });

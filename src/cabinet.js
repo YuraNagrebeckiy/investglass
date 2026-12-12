@@ -3,6 +3,7 @@
 import { newState, addBroker, topUp, deposit, withdraw, taxOwed, maxWithdraw, withdrawTax, settleYear } from './engine/ledger.js';
 import { CURRENCIES, quote, buyFx, sellFx, fxHoldings, selfTaxOwed, paySelfTax } from './engine/fxops.js';
 import { commit, loadState, saveState, portfolio, migrate } from './engine/core.js';
+import { withMeta, isFresh, describeTrade, ageText } from './engine/quotes.js';
 import { plugins } from './cabplug.js';
 import * as moex from './data/moex.js';
 
@@ -17,14 +18,14 @@ let state = null, fees = null, fxFees = null, msg = '', quotes = {}, qInfo = { s
 const save = () => { const r = saveState(localStorage, state); if (!r.ok) msg = '⚠ ' + r.error; };
 const val = (sel) => parseFloat(String((document.querySelector(sel) || {}).value || '').replace(/\s/g, '').replace(',', '.'));
 // Проведение результата операции через ядро. Каждое нажатие получает свой номер: повторная отправка той же операции отклоняется.
-const apply = (r, ok) => {
+const apply = (r, ok, extra) => {
   const c = commit(state, r, { opId: uid() });
-  if (c.error) { msg = '⚠ ' + c.error; } else { state = c.state; msg = ok || ''; save(); }
+  if (c.error) { msg = '⚠ ' + c.error; } else { if (extra && c.state.ops[0]) Object.assign(c.state.ops[0], extra); state = c.state; msg = ok || ''; save(); }
   render();
 };
 const num = (id) => val('#' + id);
 const amt = (key) => val(`[data-amt="${key}"]`);
-const ctx = () => ({ getState: () => state, apply, rerender: render, fees, fmt: { rub, sg, num4, esc } });
+const ctx = () => ({ getState: () => state, apply, ask: (t) => confirm(t), rerender: render, fees, fmt: { rub, sg, num4, esc } });
 
 // Комиссия брокера за валюту: из config/fxfees.json, иначе ставка по акциям этого тарифа (с предупреждением).
 function fxFee(b) {
@@ -34,17 +35,17 @@ function fxFee(b) {
   return { rate: t ? t.brokerRate + (t.exchangeStock || 0) : 0.001, verify: true, note: 'ставка за валюту для этого тарифа не загружена: взята ставка по акциям, уточните у брокера' };
 }
 
-async function loadQuotes() {
+async function fetchQuotes() {
   const spread = (fxFees && fxFees.spread) || 0.0002;
   await Promise.all(CURRENCIES.map(async (c) => {
     try {
       const r = await moex.fx(c, '1d'), last = r.candles[r.candles.length - 1];
-      if (last && last.c > 0) { quotes[c] = quote(last.c, spread); qInfo.source = r.source; qInfo.at = Date.now(); }
+      if (last && last.c > 0) { quotes[c] = withMeta(quote(last.c, spread), { source: r.source, asOf: last.t * 1000 }); qInfo.source = r.source; qInfo.at = Date.now(); }
     } catch (e) { qInfo.err = e.message; }
   }));
   qInfo.t = Date.now();
-  render();
 }
+async function loadQuotes() { await fetchQuotes(); render(); }
 
 // Новый год у брокера: налог по итогам года проводится через ядро с постоянным номером, поэтому дважды не спишется.
 function rollYears() {
@@ -68,8 +69,9 @@ function render() {
   const free = list.filter((b) => b.id !== 'custom' && !state.brokers.some((x) => x.brokerId === b.id));
   const kpi = (t, v, cls = '') => `<div class="k"><small>${t}</small><b class="${cls}">${v}</b></div>`;
   const cls = (x) => (x > 0 ? 'good' : x < 0 ? 'bad' : '');
+  const qWarn = CURRENCIES.filter((x) => quotes[x] && !quotes[x].live).map((x) => `Курс ${x} не биржевой (${quotes[x].src}): оценка портфеля и сделки по нему приблизительны.`);
   const years = Object.keys(state.selfTax || {}).filter((y) => selfTaxOwed(state, y) > 0);
-  const qLine = Object.keys(quotes).length ? CURRENCIES.filter((x) => quotes[x]).map((x) => `${x}: покупка ${num4(quotes[x].ask)} ₽, продажа ${num4(quotes[x].bid)} ₽`).join('; ') + (qInfo.source ? '. Источник курса: ' + esc(qInfo.source) : '') + (qInfo.at ? ', обновлено ' + new Date(qInfo.at).toLocaleTimeString('ru-RU') : '') : (qInfo.t ? 'Курсы не загрузились: ' + esc(qInfo.err || 'нет ответа') : 'Курсы загружаются…');
+  const qLine = Object.keys(quotes).length ? CURRENCIES.filter((x) => quotes[x]).map((x) => `${x}: покупка ${num4(quotes[x].ask)} ₽, продажа ${num4(quotes[x].bid)} ₽ (${quotes[x].live ? 'биржа, получен ' + ageText(Date.now() - quotes[x].fetched) : 'не биржевой, данные ' + (quotes[x].asOf ? ageText(Date.now() - quotes[x].asOf) : 'время неизвестно')})`).join('; ') + (qInfo.source ? '. Источник курса: ' + esc(qInfo.source) : '') + (qInfo.at ? ', обновлено ' + new Date(qInfo.at).toLocaleTimeString('ru-RU') : '') : (qInfo.t ? 'Курсы не загрузились: ' + esc(qInfo.err || 'нет ответа') : 'Курсы загружаются…');
   const bal = (o) => (o.bal ? Object.keys(o.bal.after).concat(Object.keys(o.bal.before)).filter((k, i, a) => a.indexOf(k) === i).map((k) => `${k.replace('STK:', '')} ${num4(o.bal.before[k] || 0)} → ${num4(o.bal.after[k] || 0)}`).join('; ') : '');
   sec.innerHTML = `<div class="card glass"><h2>Кабинет</h2>
   <p class="hint">Игровой счёт: всё считается как в жизни, но деньги виртуальные, реальные заявки не отправляются. Старт 100 000 ₽ в кошельке. Деньги нужно завести на счёт брокера, прежде чем покупать на них. При выводе брокер удерживает НДФЛ с прибыли по ценным бумагам; с валютных сделок налог платите сами. Облигации и крипта появятся в следующих обновлениях.</p>
@@ -77,7 +79,7 @@ function render() {
   <div class="kpis">${kpi('Общая стоимость портфеля', rub(m.total))}${kpi('Свободные средства', rub(m.freeRub))}${kpi('Вложено в активы', rub(m.invested))}${kpi('Вложено извне', rub(m.external))}${kpi('Чистая прибыль', sg(m.net), cls(m.net))}${kpi('Доходность', (m.returnPct > 0 ? '+' : m.returnPct < 0 ? '−' : '') + Math.abs(m.returnPct).toFixed(2).replace('.', ',') + ' %', cls(m.returnPct))}</div>
   <div class="kpis">${kpi('Реализованная прибыль или убыток', sg(m.realized), cls(m.realized))}${kpi('Нереализованная', sg(m.unrealized), cls(m.unrealized))}${kpi('Комиссии', rub(m.fees))}${kpi('Налоги уплачены', rub(m.taxesPaid))}${kpi('Налоги к уплате', rub(m.taxesOwed))}</div>
   <p class="hint">Чистая прибыль = общая стоимость портфеля минус вложенное извне минус налоги, которые ещё предстоит заплатить. Каждая сумма считается один раз: деньги по валютам на счетах, валюта по цене продажи, бумаги по последней цене.</p>
-  ${m.warnings.map((w) => `<div class="note">${esc(w)}</div>`).join('')}
+  ${m.warnings.concat(qWarn).map((w) => `<div class="note">${esc(w)}</div>`).join('')}
   ${msg ? `<div class="note">${esc(msg)}</div>` : ''}
   <h3>Свободные средства по валютам</h3>
   <div class="scroll"><table><tr><th>Валюта</th><th>Остаток</th><th>Курс, ₽</th><th>В рублях</th><th>Доступно для сделок</th></tr>${m.rows.map((r) => `<tr><td>${esc(r.ccy)}</td><td>${num4(r.amount)}</td><td>${r.rate ? num4(r.rate) : 'нет курса'}</td><td>${rub(r.rub)}</td><td>${r.amount > 0 ? 'да' : 'нет'}</td></tr>`).join('')}</table></div>
@@ -110,12 +112,22 @@ function render() {
   sec.querySelectorAll('[data-dep]').forEach((x) => { x.onclick = () => apply(deposit(state, x.dataset.dep, amt(x.dataset.dep)), 'Деньги заведены на счёт брокера.'); });
   sec.querySelectorAll('[data-wd]').forEach((x) => { x.onclick = () => { const r = withdraw(state, x.dataset.wd, amt(x.dataset.wd)); apply(r, r.tax != null ? (r.tax > 0 ? 'Выведено, брокер удержал налог ' + rub(r.tax) + '.' : 'Выведено, налог не удерживался.') : ''); }; });
   sec.querySelectorAll('[data-amt]').forEach((x) => { x.oninput = () => { const b = state.brokers.find((q) => q.key === x.dataset.amt), a = parseFloat(x.value), p = sec.querySelector(`[data-prev="${x.dataset.amt}"]`); if (b && p && a > 0) p.textContent = `При выводе ${rub(a)} налог составит ${rub(withdrawTax(b, a))}; на кошелёк придёт ${rub(a)}, со счёта спишется ${rub(a + withdrawTax(b, a))}.`; }; });
-  const trade = (key, side) => {
-    const b = state.brokers.find((x) => x.key === key), cu = (document.querySelector(`[data-cur="${key}"]`) || {}).value, q = quotes[cu], qty = val(`[data-q="${key}"]`);
-    if (!q) { msg = '⚠ Актуальный курс не загружен, сделка невозможна: подождите несколько секунд или проверьте связь.'; render(); return; }
-    const f = fxFee(b), args = { cur: cu, qty, price: side === 'buy' ? q.ask : q.bid, feeRate: f.rate };
-    if (side === 'buy') apply(buyFx(state, key, args), 'Куплено ' + qty + ' ' + cu + '.');
-    else { const r = sellFx(state, key, args); apply(r, r.gain != null ? 'Продано ' + qty + ' ' + cu + ', результат ' + sg(r.gain) + (r.gain > 0 ? ': налог платите сами.' : '.') : ''); }
+  let tradeBusy = false;
+  const trade = async (key, side) => {
+    if (tradeBusy) return;
+    tradeBusy = true;
+    try {
+      const b = state.brokers.find((x) => x.key === key), cu = (document.querySelector(`[data-cur="${key}"]`) || {}).value, qty = val(`[data-q="${key}"]`);
+      if (!(qty > 0)) { msg = '⚠ Укажите количество валюты.'; render(); return; }
+      if (!isFresh(quotes[cu])) await fetchQuotes();
+      const q = quotes[cu];
+      if (!isFresh(q)) { msg = '⚠ Актуальный курс не загрузился, сделка невозможна: проверьте связь и повторите.'; render(); return; }
+      const f = fxFee(b), d = describeTrade({ side, cur: cu, qty, q, feeRate: f.rate });
+      if (!confirm(d.text)) { msg = 'Сделка отменена.'; render(); return; }
+      const args = { cur: cu, qty, price: d.price, feeRate: f.rate }, extra = { src: q.src, live: q.live, rateAt: q.asOf };
+      if (side === 'buy') apply(buyFx(state, key, args), 'Куплено ' + qty + ' ' + cu + '.', extra);
+      else { const r = sellFx(state, key, args); apply(r, r.gain != null ? 'Продано ' + qty + ' ' + cu + ', результат ' + sg(r.gain) + (r.gain > 0 ? ': налог платите сами.' : '.') : '', extra); }
+    } finally { tradeBusy = false; }
   };
   sec.querySelectorAll('[data-buy]').forEach((x) => { x.onclick = () => trade(x.dataset.buy, 'buy'); });
   sec.querySelectorAll('[data-sell]').forEach((x) => { x.onclick = () => trade(x.dataset.sell, 'sell'); });
