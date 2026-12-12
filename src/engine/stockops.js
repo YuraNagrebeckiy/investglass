@@ -1,6 +1,7 @@
 // Покупка и продажа акций на счёте брокера. Чистые функции над состоянием из ledger.js: каждая возвращает { state } или { error }.
 // Прибыль от продажи (за вычетом комиссий) попадает в налоговую базу года у брокера: налог удерживается при выводе денег или в конце года (см. ledger.js).
 // Цена исполнения: последняя цена биржи, без проскальзывания. Размер заявки кратен лоту.
+// Операции журнала несут структурные поля (asset, pair, side, qty, price, fee, gain): их читает core.js.
 import { settleYear } from './ledger.js';
 
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -22,7 +23,7 @@ export function buyStock(state, key, { id, name, lots, lotSize, price, feeRate =
   br.cash.RUB = r2(br.cash.RUB - total);
   const pos = br.stocks[id] || (br.stocks[id] = { name: name || id, lotSize, qty: 0, lots: [] });
   pos.qty += qty; pos.lotSize = lotSize; pos.lots.push({ qty, unit: total / qty, ts });
-  s.ops.unshift({ ts, type: 'stockbuy', cur: 'RUB', amount: -total, broker: br.name, note: `Куплено ${id}: ${lots} лот. (${qty} шт.) по ${price.toFixed(2)} ₽, комиссия ${fee.toFixed(2)} ₽` });
+  s.ops.unshift({ ts, type: 'stockbuy', cur: 'RUB', amount: -total, broker: br.name, asset: id, pair: id + '/RUB', side: 'buy', qty, price, fee, note: `Куплено ${id}: ${lots} лот. (${qty} шт.) по ${price.toFixed(2)} ₽, комиссия ${fee.toFixed(2)} ₽` });
   return { state: s, total, fee };
 }
 
@@ -45,7 +46,7 @@ export function sellStock(state, key, { id, lots, price, feeRate = 0, ts = Date.
   const gain = r2(net - basis);
   pos.qty -= qty; if (pos.qty <= 0) delete br.stocks[id];
   br.cash.RUB = r2(br.cash.RUB + net); br.realizedYtd = r2(br.realizedYtd + gain);
-  s.ops.unshift({ ts, type: 'stocksell', cur: 'RUB', amount: net, broker: br.name, note: `Продано ${id}: ${lots} лот. (${qty} шт.) по ${price.toFixed(2)} ₽, комиссия ${fee.toFixed(2)} ₽, результат ${gain >= 0 ? '+' : '−'}${Math.abs(gain).toFixed(2)} ₽` });
+  s.ops.unshift({ ts, type: 'stocksell', cur: 'RUB', amount: net, broker: br.name, asset: id, pair: id + '/RUB', side: 'sell', qty, price, fee, gain, note: `Продано ${id}: ${lots} лот. (${qty} шт.) по ${price.toFixed(2)} ₽, комиссия ${fee.toFixed(2)} ₽, результат ${gain >= 0 ? '+' : '−'}${Math.abs(gain).toFixed(2)} ₽` });
   return { state: s, gain, net, fee, basis };
 }
 

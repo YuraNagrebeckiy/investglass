@@ -1,6 +1,7 @@
 // Покупка и продажа валюты на счёте брокера. Чистые функции над состоянием из ledger.js: каждая возвращает { state } или { error }.
 // Покупка идёт по цене продавца (ask), продажа по цене покупателя (bid): разница между ними и комиссия брокера делают сделку реалистичной.
 // Налог: по валютным операциям брокер не налоговый агент, налог на курсовую разницу игрок платит сам по декларации 3-НДФЛ (покупка не облагается, облагается прибыль от продажи).
+// Операции журнала несут структурные поля (asset, pair, side, qty, price, fee, gain): их читает core.js.
 import { taxOnBase, summary } from './ledger.js';
 
 export const CURRENCIES = ['USD', 'EUR', 'CNY'];
@@ -26,7 +27,7 @@ export function buyFx(state, key, { cur, qty, price, feeRate = 0, ts = Date.now(
   if (total > br.cash.RUB + 1e-9) return { error: 'Не хватает рублей на счёте брокера: нужно ' + total.toFixed(2) + ' ₽ с комиссией.' };
   br.cash.RUB = r2(br.cash.RUB - total); br.cash[cur] = r8((br.cash[cur] || 0) + qty);
   (br.lots[cur] = br.lots[cur] || []).push({ qty, unit: total / qty, ts });
-  s.ops.unshift({ ts, type: 'fxbuy', cur, amount: -total, broker: br.name, note: `Куплено ${qty} ${cur} по ${price.toFixed(4)} ₽, комиссия ${fee.toFixed(2)} ₽` });
+  s.ops.unshift({ ts, type: 'fxbuy', cur, amount: -total, broker: br.name, asset: cur, pair: cur + '/RUB', side: 'buy', qty, price, fee, note: `Куплено ${qty} ${cur} по ${price.toFixed(4)} ₽, комиссия ${fee.toFixed(2)} ₽` });
   return { state: s, total, fee };
 }
 
@@ -49,7 +50,7 @@ export function sellFx(state, key, { cur, qty, price, feeRate = 0, ts = Date.now
   br.cash[cur] = Math.max(0, r8((br.cash[cur] || 0) - qty)); br.cash.RUB = r2(br.cash.RUB + net);
   const y = year(ts), st = (s.selfTax[y] = s.selfTax[y] || { base: 0, paid: 0 });
   st.base = r2(st.base + gain);
-  s.ops.unshift({ ts, type: 'fxsell', cur, amount: net, broker: br.name, note: `Продано ${qty} ${cur} по ${price.toFixed(4)} ₽, комиссия ${fee.toFixed(2)} ₽, результат ${gain >= 0 ? '+' : '−'}${Math.abs(gain).toFixed(2)} ₽` });
+  s.ops.unshift({ ts, type: 'fxsell', cur, amount: net, broker: br.name, asset: cur, pair: cur + '/RUB', side: 'sell', qty, price, fee, gain, note: `Продано ${qty} ${cur} по ${price.toFixed(4)} ₽, комиссия ${fee.toFixed(2)} ₽, результат ${gain >= 0 ? '+' : '−'}${Math.abs(gain).toFixed(2)} ₽` });
   return { state: s, gain, net, fee };
 }
 
