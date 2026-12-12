@@ -2,8 +2,8 @@
 import './alertfix.js';
 import './closeform.js';
 import './overview.js';
-import './cabstocks.js';
 import './cabinet.js';
+import './fxtrade.js';
 import './tradeplan.js';
 import './tickernews.js';
 import './reportalert.js';
