@@ -1,6 +1,6 @@
 // Автопросмотр горизонтов «Общего анализа»: отмеченные галочками горизонты пересматриваются раз в 30 минут, пока страница открыта.
 // При новом совпадении звучит сигнал «хорошая сделка» (если включён звук 🔔) и показывается уведомление; на кнопке «Общий анализ» стоит число актуальных сделок.
-import { universe, scanHorizon, makeLoader, loadQuality, manualOpen } from './overview.js';
+import { universe, scanHorizon, makeLoader, loadQuality, manualOpen, feedResults, cachedFor } from './overview.js';
 import { notify } from './alerts.js';
 import { HZ } from './engine/scan.js';
 import { HZS, EVERY_MS, loadWatch, loadHits, saveHits, keysOf, newKeys, badgeCount, dueNow, label } from './engine/watch.js';
@@ -15,18 +15,18 @@ function paint() {
   if (!n) { if (s) s.remove(); b.title = ''; return; }
   if (!s) { s = document.createElement('span'); s.id = 'ogBadge'; s.style.cssText = 'display:inline-block;min-width:16px;height:16px;line-height:16px;border-radius:8px;background:#A94841;color:#fff;font-size:11px;margin-left:5px;text-align:center;padding:0 4px;vertical-align:middle'; b.appendChild(s); }
   s.textContent = String(n);
-  b.title = `Актуальных сделок: ${n}. Последняя проверка ${lastTime ? new Date(lastTime).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '—'}`;
+  b.title = `Актуальных сделок: ${n}. Последняя проверка ${lastTime ? new Date(lastTime).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '—'}. Нажмите, чтобы открыть найденное без нового просмотра.`;
 }
 
 // Записывает результаты просмотра горизонта; о новых совпадениях сообщает звуком и уведомлением (базовый просмотр без звука).
-function record(hz, results, quiet) {
+function record(hz, results, quiet, at = Date.now()) {
   const hits = loadHits(localStorage), prev = hits[hz] && hits[hz].keys, cur = keysOf(hz, results), fresh = newKeys(prev, cur);
-  hits[hz] = { at: Date.now(), keys: cur }; saveHits(localStorage, hits);
+  hits[hz] = { at, keys: cur }; saveHits(localStorage, hits);
   if (fresh.length && !quiet) {
     const names = results.filter((r) => fresh.includes(`${hz}:${r.market}:${r.id}:${r.dir}`)).map(label);
     notify(`${HZ[hz].label}: новых сделок ${fresh.length}`, names.slice(0, 5).join(', ') + (names.length > 5 ? ' и ещё ' + (names.length - 5) : '') + '. Откройте «Общий анализ».', 'deal');
   }
-  lastTime = Date.now();
+  lastTime = at;
 }
 
 async function run(list) {
@@ -38,6 +38,7 @@ async function run(list) {
     const load = makeLoader(), quality = await loadQuality();
     for (const hz of list) {
       const res = await scanHorizon(assets, hz, { load, quality, isCancelled: () => false });
+      feedResults(hz, res);
       record(hz, res.results, false);
       paint();
     }
@@ -52,8 +53,11 @@ if (typeof document !== 'undefined') {
   window.addEventListener('ig-watch', (e) => {
     const { key, on } = e.detail;
     if (!on) { const h = loadHits(localStorage); delete h[key]; saveHits(localStorage, h); paint(); return; }
+    const c = cachedFor(key);
+    if (c && Date.now() - c.at < EVERY_MS) { record(key, c.results, true, c.at); paint(); return; }
     run([key]);
   });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
   setInterval(tick, 60000); setTimeout(tick, 15000);
   new MutationObserver(() => { if ($('ogBtn') && !$('ogBadge')) paint(); }).observe(document.body, { childList: true, subtree: true });
   paint();

@@ -5,7 +5,7 @@ import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
 import { HZ, runScan, lastRun } from './engine/scan.js';
 import { gateResults } from './engine/gate.js';
-import { loadWatch, saveWatch, HZS } from './engine/watch.js';
+import { loadWatch, saveWatch, loadHits, countdownText, HZS } from './engine/watch.js';
 import { panelHtml } from './learn.js';
 
 const $ = (id) => document.getElementById(id);
@@ -16,8 +16,17 @@ const MARKET = { crypto: 'Крипта', stock: 'Акция', fund: 'Фонд', 
 const HZ_KEYS = HZS;
 const NO_MOEX = new Set(['5m', '15m', '30m', '4h']), NO_OKX = new Set(['10m']);
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
-let cancelled = false, state = null;
+let cancelled = false, state = null, cdTimer = null;
 export let manualOpen = false;
+
+// Результаты автопросмотра попадают сюда, чтобы кнопка «Общий анализ» показывала их сразу, без нового просмотра.
+export function feedResults(hz, res, at = Date.now()) {
+  if (!state) state = { by: {}, notes: [], hz, filter: 'all', dir: 'all', at: {} };
+  if (!state.at) state.at = {};
+  state.by[hz] = { results: res.results, stats: res.stats, gate: res.gate }; state.at[hz] = at;
+}
+export const cachedFor = (hz) => (state && state.by[hz] && state.at && state.at[hz] ? { results: state.by[hz].results, at: state.at[hz] } : null);
+const clock = (t) => new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 
 export async function universe(note) {
   const fees = await fetch('config/fees.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null);
@@ -113,7 +122,7 @@ async function startAll() {
   }
   if (!$('ogOv')) return;
   const first = HZ_KEYS.find((k) => by[k] && by[k].results.length) || HZ_KEYS.find((k) => by[k]) || 'mid';
-  state = { by, notes, hz: first, filter: 'all', dir: 'all' };
+  state = { by, notes, hz: first, filter: 'all', dir: 'all', at: Object.fromEntries(HZ_KEYS.filter((k) => by[k]).map((k) => [k, Date.now()])) };
   if (!state.by[first]) { shell(`<h2>Просмотр остановлен</h2><p class="hint">Результатов пока нет.</p><button class="btn sm" id="ogBack">Запустить снова</button> <button class="btn sm ghost" id="ogX">Закрыть</button>`); $('ogBack').onclick = startAll; $('ogX').onclick = close; return; }
   showResults();
   window.dispatchEvent(new CustomEvent('ig-og-results', { detail: { by } }));
@@ -128,10 +137,10 @@ function showResults() {
   const markets = ['all', ...new Set(results.map((r) => r.market))];
   const tabs = HZ_KEYS.map((k) => `<button data-hz="${k}" class="${k === hz ? 'on' : ''}">${esc(HZ[k].label)}: ${state.by[k] ? state.by[k].results.length : '—'}</button>`).join('');
   const w = loadWatch(localStorage);
-  const watch = `<div id="ogW" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0"><span class="hint" style="margin:0">Следить каждые 30 минут:</span>${HZ_KEYS.map((k) => `<label style="display:inline-flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" data-w="${k}"${w[k] ? ' checked' : ''}> ${esc(HZ[k].label)}</label>`).join('')}</div><p class="hint" style="margin:0 0 6px">Отмеченные горизонты пересматриваются сами, пока страница открыта. При новом совпадении звучит сигнал (если включён звук 🔔), а на кнопке «Общий анализ» показано число актуальных сделок.</p>`;
-  shell(`<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">Общий анализ: ${esc(HZ[hz].label.toLowerCase())}, найдено ${rows.length}</h2><div><button class="mini" id="ogAgain">Обновить</button> <button class="mini" id="ogX">Закрыть</button></div></div>
+  const watch = `<div id="ogW" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0"><span class="hint" style="margin:0">Следить каждые 30 минут:</span>${HZ_KEYS.map((k) => `<label style="display:inline-flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" data-w="${k}"${w[k] ? ' checked' : ''}> ${esc(HZ[k].label)} <span class="hint" data-cd="${k}" style="margin:0"></span></label>`).join('')}</div><p class="hint" style="margin:0 0 6px">Отмеченные горизонты пересматриваются сами раз в 30 минут, пока страница открыта. При новом совпадении звучит сигнал (если включён звук 🔔), а на кнопке «Общий анализ» показано число актуальных сделок. Нажатие на кнопку открывает уже найденное и ничего не пересматривает: новый просмотр запускает только «Просканировать заново».</p>`;
+  shell(`<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">Общий анализ: ${esc(HZ[hz].label.toLowerCase())}, найдено ${rows.length}</h2><div><button class="mini" id="ogAgain">Просканировать заново</button> <button class="mini" id="ogX">Закрыть</button></div></div>
   <div class="seg" id="ogH" style="margin:8px 0">${tabs}</div>${watch}
-  <p class="hint">${esc(HZ[hz].note)}. Стоп ${HZ[hz].stopK}×ATR, цель ${HZ[hz].tpK}×ATR. Просмотрено ${stats.done} из ${stats.total}${stats.cancelled ? ' (остановлено)' : ''}, без данных ${stats.noData}. Показаны только активы, где MACD, EMA и RSI согласны на всех таймфреймах горизонта, старший тренд не против, объём не ниже 0,5 от среднего, последний пробой структуры (BOS или CHoCH) направлен в сторону сделки, цена не за опорным свингом и на пути к цели нет свежей противоположной зоны order block; на последней свече нет противоположной свечной фигуры, а прибыль к риску после комиссий не ниже ${HZ[hz].minRR}.${notes.length ? ' Не загрузилось: ' + notes.map(esc).join('; ') + '.' : ''}</p>
+  <p class="hint">${esc(HZ[hz].note)}. Стоп ${HZ[hz].stopK}×ATR, цель ${HZ[hz].tpK}×ATR. Результаты на ${state.at && state.at[hz] ? clock(state.at[hz]) : '—'}. Просмотрено ${stats.done} из ${stats.total}${stats.cancelled ? ' (остановлено)' : ''}, без данных ${stats.noData}. Показаны только активы, где MACD, EMA и RSI согласны на всех таймфреймах горизонта, старший тренд не против, объём не ниже 0,5 от среднего, последний пробой структуры (BOS или CHoCH) направлен в сторону сделки, цена не за опорным свингом и на пути к цели нет свежей противоположной зоны order block; на последней свече нет противоположной свечной фигуры, а прибыль к риску после комиссий не ниже ${HZ[hz].minRR}.${notes.length ? ' Не загрузилось: ' + notes.map(esc).join('; ') + '.' : ''}</p>
   ${gate && gate.length ? `<p class="hint"><b>Свежесть данных.</b> ${gate.map(esc).join(' ')}</p>` : ''}
   <div class="seg" id="ogF">${markets.map((m) => `<button data-m="${m}" class="${m === state.filter ? 'on' : ''}">${m === 'all' ? 'Все рынки' : MARKET[m]}</button>`).join('')}</div>
   <div class="seg" id="ogDir" style="margin-top:6px">${[['all', 'Long и Short'], ['long', 'Только Long'], ['short', 'Только Short']].map(([d, t]) => `<button data-d="${d}" class="${d === state.dir ? 'on' : ''}">${t}</button>`).join('')}</div>
@@ -145,7 +154,27 @@ function showResults() {
     const k = e.target.dataset && e.target.dataset.w; if (!k) return;
     const cur2 = loadWatch(localStorage); cur2[k] = e.target.checked; saveWatch(localStorage, cur2);
     window.dispatchEvent(new CustomEvent('ig-watch', { detail: { key: k, on: e.target.checked } }));
+    updCountdown();
   };
+  updCountdown(); clearInterval(cdTimer); cdTimer = setInterval(updCountdown, 1000);
+}
+
+function updCountdown() {
+  if (!$('ogOv')) { clearInterval(cdTimer); return; }
+  const w = loadWatch(localStorage), hits = loadHits(localStorage), now = Date.now();
+  for (const k of HZ_KEYS) { const el = document.querySelector(`[data-cd="${k}"]`); if (el) el.textContent = w[k] ? '(' + countdownText(true, hits[k], now) + ')' : ''; }
+}
+
+// Кнопка «Общий анализ»: если результаты уже есть (первый просмотр или автопросмотр), открывает их сразу; полный просмотр только при первом открытии и по кнопке «Просканировать заново».
+function openOrScan() {
+  if (state && Object.keys(state.by).length) {
+    cancelled = false; manualOpen = true;
+    const w = loadWatch(localStorage), have = HZ_KEYS.filter((k) => state.by[k]);
+    state.hz = have.find((k) => w[k] && state.by[k].results.length) || have.find((k) => state.by[k].results.length) || have[0];
+    state.filter = 'all'; state.dir = 'all';
+    showResults(); return;
+  }
+  startAll();
 }
 
 // Кнопка стоит в шапке сразу после «Анализ». Клик не должен доходить до обработчика вкладок, у кнопки нет своей вкладки.
@@ -155,7 +184,7 @@ if (typeof document !== 'undefined') {
     const tabs = $('tabs'); if (!tabs) return;
     const b = document.createElement('button');
     b.id = 'ogBtn'; b.type = 'button'; b.textContent = 'Общий анализ';
-    b.onclick = (e) => { e.stopPropagation(); startAll(); };
+    b.onclick = (e) => { e.stopPropagation(); openOrScan(); };
     const after = tabs.querySelector('[data-tab="scan"]');
     if (after && after.nextSibling) tabs.insertBefore(b, after.nextSibling); else tabs.appendChild(b);
   };

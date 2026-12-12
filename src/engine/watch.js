@@ -19,3 +19,14 @@ export const badgeCount = (watch, hits) => HZS.reduce((a, k) => a + (watch[k] &&
 export const dueNow = (watch, hits, now, every = EVERY_MS) => HZS.filter((k) => watch[k] && (!hits[k] || !(hits[k].at > 0) || now - hits[k].at >= every));
 
 export const label = (r) => `${r.name} ${r.dir === 'long' ? 'Long' : 'Short'}`;
+
+// Обратный отсчёт: когда у горизонта следующий просмотр и как показать остаток времени.
+export const nextAt = (hit, every = EVERY_MS) => (hit && hit.at > 0 ? hit.at + every : null);
+export const fmtLeft = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)), m = Math.floor(s / 60); return String(m).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+export function countdownText(on, hit, now, every = EVERY_MS) {
+  if (!on) return '';
+  const at = nextAt(hit, every);
+  if (at == null) return 'просмотр ещё не выполнялся';
+  const left = at - now;
+  return left > 0 ? 'следующий просмотр через ' + fmtLeft(left) : 'пора пересматривать: запущу сразу, как окно будет закрыто';
+}
