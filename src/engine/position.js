@@ -50,12 +50,14 @@ export function buildPosition(r, o) {
   const cfg = o.cfg, lev = Math.max(1, +o.leverage || 1), checks = [], spec = o.spec || r.spec || getSpec(r.market, r.id) || null;
   const own = isOwnFunds(r, lev, !!o.strict), cur = currencyOf(r.market);
   const add = (id, ok, text, hard = true) => checks.push({ id, ok, hard, text });
-  const stockCarry = !!o.carry && r.market !== 'crypto' && r.dir === 'short';
+  // Перенос через ночь платится за непокрытую часть: у шорта это вся позиция, у покупки с плечом только заём брокера.
+  const stockCarry = !!o.carry && r.market !== 'crypto' && (r.dir === 'short' || lev > 1);
+  const carrySide = r.dir === 'short' ? 'short' : 'long', borrowedShare = r.dir === 'short' ? 1 : 1 - 1 / lev;
   const nights = stockCarry ? Math.max(0, Math.round(+o.carry.nights || 0)) : 0;
   const mkPlan = (carryDaily) => riskPlan({ direction: r.dir, entry: r.price, atr: r.atr, equity: o.equity, riskPct: o.riskPct, stopK: cfg.stopK, tpK: cfg.tpK, leverage: lev, feeRate: o.feeRate, instrument: 'spot', borrowDaily: o.borrowDaily || 0, holdHours: stockCarry ? 24 * nights : HOLD[r.horizon] || 48, carryDaily });
   let plan = mkPlan();
   if (stockCarry && nights > 0 && !plan.invalid) {
-    const i0 = carryFor(o.carry.cfg, { side: 'short', notional: plan.notional, nights, keyRate: o.carry.keyRate });
+    const i0 = carryFor(o.carry.cfg, { side: carrySide, notional: plan.notional * borrowedShare, nights, keyRate: o.carry.keyRate });
     if (i0.known && plan.notional > 0) plan = mkPlan(i0.perNight / plan.notional);
   }
   if (plan.invalid) { add('valid', false, 'Расчёт невозможен: ' + plan.reason + '.'); return { plan, p: plan, qty: 0, checks, ok: false, lossPct: 0, openPct: 0, spec, carryInfo: null, own }; }
@@ -74,14 +76,17 @@ export function buildPosition(r, o) {
   } else add('spec', false, 'Размер лота, шаг цены и минимальный ордер не загружены: уточните их у брокера.', false);
   let carryInfo = null;
   if (stockCarry) {
-    carryInfo = carryFor(o.carry.cfg, { side: 'short', notional: p.notional, nights, keyRate: o.carry.keyRate });
+    carryInfo = carryFor(o.carry.cfg, { side: carrySide, notional: p.notional * borrowedShare, nights, keyRate: o.carry.keyRate });
     if (nights === 0) add('carry', true, 'Позиция закрывается в тот же день: плата за перенос на следующий день не берётся.', false);
     else if (carryInfo.known) {
-      add('carry', true, `Перенос шорта на ${nights} ноч.: около ${carryInfo.perNight.toFixed(2)} ₽ за сутки, всего около ${carryInfo.total.toFixed(2)} ₽${carryInfo.annual != null ? ' (в пересчёте ' + (carryInfo.annual * 100).toFixed(1) + ' % годовых)' : ''}. Эта плата уже входит в убыток и прибыль.`, false);
+      add('carry', true, `Перенос ${carrySide === 'short' ? 'шорта' : 'заёмных средств'} на ${nights} ноч.: около ${carryInfo.perNight.toFixed(2)} ₽ за сутки, всего около ${carryInfo.total.toFixed(2)} ₽${carryInfo.annual != null ? ' (в пересчёте ' + (carryInfo.annual * 100).toFixed(1) + ' % годовых)' : ''}. Эта плата уже входит в убыток и прибыль.`, false);
       const gross = p.rewardNet + p.feesAtTp + p.carry;
-      if (gross > 0 && p.carry > 0.1 * gross) add('carryShare', false, `Перенос съедает ${((p.carry / gross) * 100).toFixed(0)} % прибыли по цели: при долгом удержании шорт невыгоден.`, false);
+      if (gross > 0 && p.carry > 0.1 * gross) add('carryShare', false, `Перенос съедает ${((p.carry / gross) * 100).toFixed(0)} % прибыли по цели: при долгом удержании такая позиция невыгодна.`, false);
     } else add('carry', false, carryInfo.note, false);
   }
+  if (lev > 1) add('borrow', false, r.market === 'crypto'
+    ? `Вы торгуете в долг у биржи: занято ${((1 - 1 / lev) * 100).toFixed(0)} % позиции (плечо 1:${lev}). Проценты по займу начисляются каждый час, ставка зависит от монеты. Если маржа падает ниже порога биржи, позиция закрывается принудительно, возможно раньше вашего стопа.`
+    : `Вы торгуете в долг у брокера: занято ${((1 - 1 / lev) * 100).toFixed(0)} % позиции (плечо 1:${lev}). Нужна подключённая услуга маржинальной торговли; доступное плечо зависит от категории клиента (КНУР, КСУР, КПУР) и ставки риска бумаги. При падении стоимости портфеля ниже минимальной маржи брокер закрывает позиции принудительно, возможно раньше вашего стопа.`, false);
   const tpPct = (Math.abs(plan.tp - r.price) / r.price) * 100, lim = TP_LIMIT[r.horizon], atrPct = (r.atr / r.price) * 100;
   if (lim) add('target', tpPct <= lim, tpPct <= lim ? `Цель в ${tpPct.toFixed(1)} % от входа: для режима «${HZ_NAME[r.horizon]}» это правдоподобно.` : `Цель в ${tpPct.toFixed(1)} % от входа слишком далеко для режима «${HZ_NAME[r.horizon]}» (обычно не больше ${lim} %). Вероятно, размах цены (ATR ${atrPct.toFixed(1)} % за свечу) завышен разрывами или малой ликвидностью. Проверьте график, прежде чем входить.`, false);
   if (own) {
