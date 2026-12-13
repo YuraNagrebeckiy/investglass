@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluate, PRESETS, HORIZONS } from '../src/engine/signal.js';
 import { judge, HZ } from '../src/engine/scan.js';
-import { CLASSES, classOf, defaultProfile, resolveProfile, toPreset, loadOverrides, saveOverride, profileFor } from '../src/engine/profile.js';
+import { CLASSES, classOf, defaultProfile, resolveProfile, toPreset, loadOverrides, saveOverride, profileFor, diffOverride, normalizeAll, isEnabled, setEnabled } from '../src/engine/profile.js';
 
 const rng = (seed) => () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
 // Волнообразный рост с шумом: на таких данных часть наборов даёт зелёные сигналы и проходит отбор, часть нет.
@@ -106,4 +106,35 @@ test('классы активов: у каждого свой профиль, н
   saveOverride(ls, 'crypto', 'mid', null);
   assert.equal(profileFor(loadOverrides(ls), 'crypto', 'mid').ind.rsi.period, 14);
   assert.deepEqual(loadOverrides({ getItem: () => '{сломано' }), {});
+});
+
+const mem = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, v) }; };
+
+test('в хранилище попадают только отличия от стандарта, пустое переопределение не остаётся', () => {
+  const d = defaultProfile('stock', 'mid');
+  assert.equal(diffOverride('stock', 'mid', d), null);
+  const p = resolveProfile('stock', 'mid', { ind: { rsi: { period: 9 }, ema: { on: false } }, cfg: { tpK: 5, struct: { len: 7 }, tfs: [['1h', 1], ['1d', 3]] } });
+  assert.deepEqual(diffOverride('stock', 'mid', p), { ind: { rsi: { period: 9 }, ema: { on: false } }, cfg: { tpK: 5, tfs: [['1h', 1], ['1d', 3]], struct: { len: 7 } } });
+  assert.deepEqual(resolveProfile('stock', 'mid', diffOverride('stock', 'mid', p)), p);
+  const ls = mem();
+  saveOverride(ls, 'stock', 'mid', { cfg: { stopK: 3 } });
+  saveOverride(ls, 'stock', 'mid', null);
+  assert.deepEqual(loadOverrides(ls), {});
+});
+
+test('классы включаются и выключаются отдельно, по умолчанию валюты и облигации выключены', () => {
+  const ls = mem();
+  assert.equal(isEnabled(loadOverrides(ls), 'crypto'), true);
+  assert.equal(isEnabled(loadOverrides(ls), 'fx'), false);
+  setEnabled(ls, 'crypto', false); setEnabled(ls, 'fx', true);
+  const all = loadOverrides(ls);
+  assert.equal(isEnabled(all, 'crypto'), false); assert.equal(isEnabled(all, 'fx'), true); assert.equal(isEnabled(all, 'stock'), true);
+  saveOverride(ls, 'crypto', 'mid', { cfg: { stopK: 3 } });
+  assert.equal(isEnabled(loadOverrides(ls), 'crypto'), false);
+});
+
+test('загрузка настроек из файла: лишнее и неверное отбрасывается', () => {
+  const clean = normalizeAll({ crypto: { mid: { ind: { rsi: { period: 9, over: 5 } }, cfg: { stopK: 99, tpK: 5 } }, weird: { a: 1 } }, ghost: { mid: { cfg: { stopK: 2 } } }, _on: { crypto: false, fx: 'да' }, junk: 1 });
+  assert.deepEqual(clean, { crypto: { mid: { ind: { rsi: { period: 9 } }, cfg: { tpK: 5 } } }, _on: { crypto: false } });
+  assert.deepEqual(normalizeAll(null), {}); assert.deepEqual(normalizeAll('x'), {});
 });
