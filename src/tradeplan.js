@@ -8,6 +8,8 @@ import { taxPlan } from './engine/tax.js';
 import { NIGHTS } from './engine/margin.js';
 import { openPositions, recommend, explain, brokerSteps } from './engine/tradeguide.js';
 import { borrowOptions, borrowNote, loanPct, wipeOutPct } from './engine/borrow.js';
+import { setupFromResult } from './engine/report.js';
+import { loadOverrides, profileFor, diffOverride } from './engine/profile.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -17,6 +19,8 @@ const MARKET_BY_LABEL = { 'Крипта': 'crypto', 'Акция': 'stock', 'Фо
 const PREF = 'ig_og_prefs';
 const prefs = () => { try { return JSON.parse(localStorage.getItem(PREF)) || {}; } catch { return {}; } };
 const savePrefs = (p) => { try { localStorage.setItem(PREF, JSON.stringify({ ...prefs(), ...p })); } catch { /* нет места */ } };
+// Стоп, тейк и порог прибыли к риску берутся из настроек, с которыми актив прошёл отбор (r.cfg); без них действуют стандартные значения горизонта.
+const effCfg = (r) => ({ ...HZ[r.horizon], ...(r.cfg || {}) });
 let current = null, fees = null, taxCfg = null, marginCfg = null, rates = null, calcState = null, armed = null;
 
 const getJson = (p) => fetch(p, { cache: 'no-store' }).then((r) => r.json()).catch(() => null);
@@ -128,7 +132,7 @@ function calc() {
   if (!(equity > 0)) { out.innerHTML = '<p class="bad">Введите сумму больше нуля.</p>'; return; }
   const nEl = $('tpNights'), nights = nEl ? Math.max(0, Math.round(parseFloat(nEl.value) || 0)) : 0;
   const carry = !crypto && (r.dir === 'short' || lev > 1) ? { cfg: marginOf(fee.venue), nights, keyRate: rates && rates.keyRate ? rates.keyRate.value : null } : null;
-  const res = buildPosition(r, { equity, riskPct, feeRate: fee.rate, leverage: lev, strict, borrowDaily: crypto && lev > 1 && fees && fees.crypto && fees.crypto.okx ? fees.crypto.okx.borrowDailyUSDT : 0, open: journal.all(), cfg: HZ[r.horizon], carry });
+  const res = buildPosition(r, { equity, riskPct, feeRate: fee.rate, leverage: lev, strict, borrowDaily: crypto && lev > 1 && fees && fees.crypto && fees.crypto.okx ? fees.crypto.okx.borrowDailyUSDT : 0, open: journal.all(), cfg: effCfg(r), carry });
   const p = res.p, L = res.levels || { entry: r.price, stop: p.stop, tp: p.tp };
   const tx = taxPlan({ market: r.market, rewardNet: p.rewardNet, records: journal.all(), cfg: taxCfg, net: (x) => { const q = journal.resultOf(x); return q ? q.net : 0; } });
   const verdict = recommend(res);
@@ -168,7 +172,7 @@ function recoSnapshot(r, s) {
     margin: m ? { intraday: m.intraday || '', shortYear: m.shortYear ?? null, longOverKey: m.longOverKey ?? null, tiers: m.tiers ? true : false, verify: !!m.verify } : null,
     keyRate: rates && rates.keyRate ? rates.keyRate.value : null,
     tax: { kind: s.tx.kind, rate: s.tx.rate || 0, tax: s.tx.tax || 0, base: s.tx.base || 0, year: s.tx.year },
-    plan: { qty: s.res.qty, lossNet: p.lossNet, rewardNet: p.rewardNet, rrNet: p.rrNet, breakeven: p.breakeven, notional: p.notional }, rules: { stopK: HZ[r.horizon].stopK, tpK: HZ[r.horizon].tpK, minRR: HZ[r.horizon].minRR },
+    plan: { qty: s.res.qty, lossNet: p.lossNet, rewardNet: p.rewardNet, rrNet: p.rrNet, breakeven: p.breakeven, notional: p.notional }, rules: { stopK: effCfg(r).stopK, tpK: effCfg(r).tpK, minRR: effCfg(r).minRR },
   };
 }
 
@@ -179,7 +183,8 @@ function fix(btn) {
     setTimeout(() => { if (armed === s && $('tpFix')) { armed = null; $('tpFix').textContent = 'Зафиксировать в журнале'; } }, 8000);
     return;
   }
-  const p = s.res.p, crypto = r.market === 'crypto', cfg = HZ[r.horizon];
+  const p = s.res.p, crypto = r.market === 'crypto', cfg = effCfg(r);
+  const prof = profileFor(loadOverrides(localStorage), r.market, r.horizon), setup = setupFromResult(r, prof, !!diffOverride(r.market, r.horizon, prof));
   const rec = journal.add({
     market: crypto ? 'crypto' : 'stocks', symbol: r.id, dir: r.dir, price: r.price, stop: p.stop, tp: p.tp, qty: s.res.qty, equity: s.equity, riskPct: s.riskPct,
     lev: s.lev, inst: 'spot', exchange: crypto ? s.fee.venue : undefined, broker: crypto ? undefined : s.fee.venue, ord: crypto ? s.fee.ord : undefined, feeRate: s.fee.rate,
@@ -187,6 +192,7 @@ function fix(btn) {
     nights: s.nights, carryPerNight: s.res.carryInfo && s.res.carryInfo.known ? s.res.carryInfo.perNight : 0,
     plan: { feesAtTp: p.feesAtTp, feesAtStop: p.feesAtStop, rrNet: p.rrNet, rewardNet: p.rewardNet, lossNet: p.lossNet, breakeven: p.breakeven, notional: p.notional, margin: p.margin, carry: p.carry, taxAtTp: s.tx.tax || 0, taxRate: s.tx.rate || 0 },
     reco: recoSnapshot(r, s),
+    setup,
     planNote: `Общий анализ, ${cfg.label.toLowerCase()}. Стоп ${cfg.stopK}×ATR, цель ${cfg.tpK}×ATR, прибыль к риску после комиссий ${nf(p.rrNet, 2)}. Комиссия ${esc(s.fee.label)}.${s.res.carryInfo && s.res.carryInfo.known && s.res.carryInfo.nights > 0 ? ' Перенос ' + s.res.carryInfo.nights + ' ноч., около ' + nf(s.res.carryInfo.total) + ' ₽.' : ''}${s.tx.kind === 'ndfl' ? ' НДФЛ при цели около ' + nf(s.tx.tax) + ' ₽ (ставка ' + nf(s.tx.rate * 100, 1) + ' %).' : ''} Вердикт приложения: ${s.verdict.title}.`,
     locked: true,
   });
