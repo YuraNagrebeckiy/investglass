@@ -65,3 +65,6 @@ function sourceNote() {
 
 modeButtons();
 sourceNote();
+// Новые модули подключаются отдельно: если какой-то из них не загрузится, остальное приложение продолжит работать.
+import('./indlessons.js').catch((e) => console.warn('indlessons.js', e));
+import('./assetpro.js').catch((e) => console.warn('assetpro.js', e));
