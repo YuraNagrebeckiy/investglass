@@ -20,6 +20,7 @@ import './entrymark.js';
 import './netcheck.js';
 import './desc.js';
 import './profilepanel.js';
+import './journalreport.js';
 import { setMode, usedSnapshot } from './data/moex.js';
 import * as okx from './data/okx.js';
 

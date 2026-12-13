@@ -7,6 +7,7 @@ import * as moex from './data/moex.js';
 import { store } from './ledgerstore.js';
 import { reconcile } from './engine/jledger.js';
 import { autoOutcome, autoText } from './engine/autoclose.js';
+import { scanOutcome } from './engine/trade.js';
 import { notify } from './alerts.js';
 import { play } from './ui.js';
 
@@ -74,7 +75,8 @@ async function autoClose() {
         if (!o) continue;
         const cur = journal.all().find((x) => x.id === r.id);
         if (!cur || cur.status !== 'open') continue;
-        journal.close(r.id, o.price, o.kind === 'tp' ? 'Автоматически закрыто по тейку' : 'Автоматически закрыто по стопу', null);
+        const so = scanOutcome(r, cs);
+        journal.close(r.id, o.price, o.kind === 'tp' ? 'Автоматически закрыто по тейку' : 'Автоматически закрыто по стопу', null, { mfe: so.mfe, mae: so.mae, at: o.at });
         patch(r.id, (x) => { x.auto = o.kind; x.exitTs = new Date(o.at).toISOString(); });
       } catch { /* нет данных по этой бумаге: проверим в следующий раз */ }
     }
