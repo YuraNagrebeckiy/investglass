@@ -10,6 +10,7 @@ import { openPositions, recommend, explain, brokerSteps } from './engine/tradegu
 import { borrowOptions, borrowNote, loanPct, wipeOutPct } from './engine/borrow.js';
 import { setupFromResult } from './engine/report.js';
 import { loadOverrides, profileFor, diffOverride } from './engine/profile.js';
+import { kFromLevels, levelsRecord } from './engine/levels.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -21,6 +22,8 @@ const prefs = () => { try { return JSON.parse(localStorage.getItem(PREF)) || {};
 const savePrefs = (p) => { try { localStorage.setItem(PREF, JSON.stringify({ ...prefs(), ...p })); } catch { /* нет места */ } };
 // Стоп, тейк и порог прибыли к риску берутся из настроек, с которыми актив прошёл отбор (r.cfg); без них действуют стандартные значения горизонта.
 const effCfg = (r) => ({ ...HZ[r.horizon], ...(r.cfg || {}) });
+// Рекомендованные приложением уровни стопа и тейка (по настройкам отбора): от них отсчитывается ваша ручная правка перед входом.
+const recoLevels = (r) => { const c = effCfg(r), d = r.dir === 'short' ? -1 : 1; return { stop: r.price - d * c.stopK * r.atr, tp: r.price + d * c.tpK * r.atr }; };
 let current = null, fees = null, taxCfg = null, marginCfg = null, rates = null, calcState = null, armed = null;
 
 const getJson = (p) => fetch(p, { cache: 'no-store' }).then((r) => r.json()).catch(() => null);
@@ -66,6 +69,8 @@ function formHtml(r) {
   <p class="hint">Что указать: <b>сумму</b> — весь капитал на счёте, а не размер позиции; <b>риск на сделку</b> — какую долю капитала вы готовы потерять, если сработает стоп (обычно 0,5–1 %); <b>тариф</b> — ваш реальный тариф у брокера. Остальное (комиссии брокера и биржи, абонентская плата, перенос позиции, НДФЛ) подставится само. Приложение посчитает объём, стоп и цель, проверит риск и свободные деньги, объяснит каждое число и покажет, как выставить заявки у брокера.</p>
   <p class="hint">Покупка своими деньгами без плеча: вы можете войти хоть на всю сумму (поставьте риск 100 %, объём ограничится вашими деньгами), а превышение осторожных ${LIMITS.maxRiskPct} % на сделку и ${LIMITS.maxOpenRiskPct} % суммарно по открытым позициям покажется предупреждением. С заёмными средствами (выпадающий список ниже), в шорт (бумаги в долг у брокера) и в строгом режиме эти лимиты жёсткие. Жёстко всегда проверяется одно: хватает ли свободных денег (капитал минус то, что уже занято открытыми позициями журнала).</p>
   <div class="two"><label>Сумма на счёте, ${cur}<input id="tpEq" type="number" step="any" min="0" value="${esc(eq)}"></label><label>Риск на сделку, %<input id="tpRisk" type="number" step="0.1" min="0.1" value="${esc(p.risk || 1)}"></label></div>
+  <div class="two"><label>Мой стоп (пусто: как рекомендует приложение)<input id="tpMyStop" type="number" step="any" min="0" placeholder="${esc(px(recoLevels(r).stop))}"></label><label>Мой тейк (пусто: как рекомендует приложение)<input id="tpMyTp" type="number" step="any" min="0" placeholder="${esc(px(recoLevels(r).tp))}"></label></div>
+  <p class="hint">В полях показаны рекомендованные уровни. Если вы впишете свои, объём пересчитается так, чтобы риск остался прежним, а в журнал запишутся оба набора: рекомендация приложения и ваши уровни на входе. После входа стоп и тейк можно двигать, начальные уровни в журнале остаются.</p>
   <label style="display:flex;gap:8px;align-items:center"><input id="tpStrict" type="checkbox"${p.strict ? ' checked' : ''}> Строгий режим: жёсткие лимиты риска даже для своих денег</label>
   ${venue}
   <button class="btn sm" id="tpCalc" type="button">Рассчитать</button>
@@ -132,11 +137,20 @@ function calc() {
   if (!(equity > 0)) { out.innerHTML = '<p class="bad">Введите сумму больше нуля.</p>'; return; }
   const nEl = $('tpNights'), nights = nEl ? Math.max(0, Math.round(parseFloat(nEl.value) || 0)) : 0;
   const carry = !crypto && (r.dir === 'short' || lev > 1) ? { cfg: marginOf(fee.venue), nights, keyRate: rates && rates.keyRate ? rates.keyRate.value : null } : null;
-  const res = buildPosition(r, { equity, riskPct, feeRate: fee.rate, leverage: lev, strict, borrowDaily: crypto && lev > 1 && fees && fees.crypto && fees.crypto.okx ? fees.crypto.okx.borrowDailyUSDT : 0, open: journal.all(), cfg: effCfg(r), carry });
+  const mine = { stop: parseFloat(String(($('tpMyStop') || {}).value || '').replace(',', '.')), tp: parseFloat(String(($('tpMyTp') || {}).value || '').replace(',', '.')) };
+  const reco = recoLevels(r), actual = { stop: mine.stop > 0 ? mine.stop : reco.stop, tp: mine.tp > 0 ? mine.tp : reco.tp }, custom = mine.stop > 0 || mine.tp > 0;
+  let cfg = effCfg(r);
+  if (custom) {
+    const k = kFromLevels({ dir: r.dir, entry: r.price, stop: actual.stop, tp: actual.tp, atr: r.atr });
+    if (!k.ok) { out.innerHTML = '<p class="bad">' + esc(k.error) + '</p>'; return; }
+    cfg = { ...cfg, stopK: k.stopK, tpK: k.tpK };
+  }
+  const levels = levelsRecord({ dir: r.dir, entry: r.price, atr: r.atr, reco, actual });
+  const res = buildPosition(r, { equity, riskPct, feeRate: fee.rate, leverage: lev, strict, borrowDaily: crypto && lev > 1 && fees && fees.crypto && fees.crypto.okx ? fees.crypto.okx.borrowDailyUSDT : 0, open: journal.all(), cfg, carry });
   const p = res.p, L = res.levels || { entry: r.price, stop: p.stop, tp: p.tp };
   const tx = taxPlan({ market: r.market, rewardNet: p.rewardNet, records: journal.all(), cfg: taxCfg, net: (x) => { const q = journal.resultOf(x); return q ? q.net : 0; } });
   const verdict = recommend(res);
-  armed = null; calcState = { res, equity, riskPct, lev, fee, tx, nights, carry, verdict };
+  armed = null; calcState = { res, equity, riskPct, lev, fee, tx, nights, carry, verdict, levels, cfg };
   const row = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`;
   const taxRows = tx.kind === 'ndfl'
     ? row('НДФЛ с прибыли по цели', '−' + nf(tx.tax) + ' ' + cur + ' (ставка ' + nf(tx.rate * 100, 1) + ' %; налоговая база по закрытым сделкам журнала за ' + tx.year + ' год ' + nf(tx.base, 0) + ' ₽)') + row('Прибыль по цели после комиссий и налога', '+' + nf(p.rewardNet - tx.tax) + ' ' + cur)
@@ -172,7 +186,7 @@ function recoSnapshot(r, s) {
     margin: m ? { intraday: m.intraday || '', shortYear: m.shortYear ?? null, longOverKey: m.longOverKey ?? null, tiers: m.tiers ? true : false, verify: !!m.verify } : null,
     keyRate: rates && rates.keyRate ? rates.keyRate.value : null,
     tax: { kind: s.tx.kind, rate: s.tx.rate || 0, tax: s.tx.tax || 0, base: s.tx.base || 0, year: s.tx.year },
-    plan: { qty: s.res.qty, lossNet: p.lossNet, rewardNet: p.rewardNet, rrNet: p.rrNet, breakeven: p.breakeven, notional: p.notional }, rules: { stopK: effCfg(r).stopK, tpK: effCfg(r).tpK, minRR: effCfg(r).minRR },
+    plan: { qty: s.res.qty, lossNet: p.lossNet, rewardNet: p.rewardNet, rrNet: p.rrNet, breakeven: p.breakeven, notional: p.notional }, rules: { stopK: effCfg(r).stopK, tpK: effCfg(r).tpK, minRR: effCfg(r).minRR }, levels: s.levels,
   };
 }
 
@@ -184,6 +198,7 @@ function fix(btn) {
     return;
   }
   const p = s.res.p, crypto = r.market === 'crypto', cfg = effCfg(r);
+  const handNote = s.levels.edited ? ` Стоп и тейк заданы вручную: стоп ${px(p.stop)} (рекомендация ${px(s.levels.reco.stop)}), тейк ${px(p.tp)} (рекомендация ${px(s.levels.reco.tp)}).` : '';
   const prof = profileFor(loadOverrides(localStorage), r.market, r.horizon), setup = setupFromResult(r, prof, !!diffOverride(r.market, r.horizon, prof));
   const rec = journal.add({
     market: crypto ? 'crypto' : 'stocks', symbol: r.id, dir: r.dir, price: r.price, stop: p.stop, tp: p.tp, qty: s.res.qty, equity: s.equity, riskPct: s.riskPct,
@@ -192,8 +207,9 @@ function fix(btn) {
     nights: s.nights, carryPerNight: s.res.carryInfo && s.res.carryInfo.known ? s.res.carryInfo.perNight : 0,
     plan: { feesAtTp: p.feesAtTp, feesAtStop: p.feesAtStop, rrNet: p.rrNet, rewardNet: p.rewardNet, lossNet: p.lossNet, breakeven: p.breakeven, notional: p.notional, margin: p.margin, carry: p.carry, taxAtTp: s.tx.tax || 0, taxRate: s.tx.rate || 0 },
     reco: recoSnapshot(r, s),
+    levels: s.levels,
     setup,
-    planNote: `Общий анализ, ${cfg.label.toLowerCase()}. Стоп ${cfg.stopK}×ATR, цель ${cfg.tpK}×ATR, прибыль к риску после комиссий ${nf(p.rrNet, 2)}. Комиссия ${esc(s.fee.label)}.${s.res.carryInfo && s.res.carryInfo.known && s.res.carryInfo.nights > 0 ? ' Перенос ' + s.res.carryInfo.nights + ' ноч., около ' + nf(s.res.carryInfo.total) + ' ₽.' : ''}${s.tx.kind === 'ndfl' ? ' НДФЛ при цели около ' + nf(s.tx.tax) + ' ₽ (ставка ' + nf(s.tx.rate * 100, 1) + ' %).' : ''} Вердикт приложения: ${s.verdict.title}.`,
+    planNote: `Общий анализ, ${cfg.label.toLowerCase()}. Стоп ${cfg.stopK}×ATR, цель ${cfg.tpK}×ATR, прибыль к риску после комиссий ${nf(p.rrNet, 2)}. Комиссия ${esc(s.fee.label)}.${s.res.carryInfo && s.res.carryInfo.known && s.res.carryInfo.nights > 0 ? ' Перенос ' + s.res.carryInfo.nights + ' ноч., около ' + nf(s.res.carryInfo.total) + ' ₽.' : ''}${s.tx.kind === 'ndfl' ? ' НДФЛ при цели около ' + nf(s.tx.tax) + ' ₽ (ставка ' + nf(s.tx.rate * 100, 1) + ' %).' : ''} Вердикт приложения: ${s.verdict.title}.${handNote}`,
     locked: true,
   });
   armed = null;
