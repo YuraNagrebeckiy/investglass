@@ -105,7 +105,52 @@ export function saveOverride(storage, cls, hz, override) {
   const all = loadOverrides(storage), c = classOf(cls);
   all[c] = all[c] || {};
   if (override == null) delete all[c][hz]; else all[c][hz] = override;
+  if (!Object.keys(all[c]).length) delete all[c];
   storage.setItem(STORE_KEY, JSON.stringify(all));
   return all;
 }
 export const profileFor = (all, cls, hz) => resolveProfile(cls, hz, all && all[classOf(cls)] && all[classOf(cls)][hz]);
+
+// Какие классы участвуют в анализе. Хранится рядом с переопределениями в ключе _on. Валюты и облигации по умолчанию выключены: для них анализ ещё не подключён.
+export const DEFAULT_ENABLED = { crypto: true, stock: true, fund: true, metal: true, fx: false, bond: false };
+export function isEnabled(all, cls) {
+  const c = classOf(cls), v = all && all._on && all._on[c];
+  return typeof v === 'boolean' ? v : DEFAULT_ENABLED[c];
+}
+export function setEnabled(storage, cls, on) {
+  const all = loadOverrides(storage);
+  all._on = all._on && typeof all._on === 'object' ? all._on : {};
+  all._on[classOf(cls)] = !!on;
+  storage.setItem(STORE_KEY, JSON.stringify(all));
+  return all;
+}
+
+// Полный профиль → минимальное переопределение: сохраняются только значения, отличающиеся от стандартных. Если отличий нет, возвращается null.
+export function diffOverride(cls, hz, cur) {
+  const d = defaultProfile(cls, hz), ind = {}, cfg = {};
+  for (const name of ['ema', 'macd', 'rsi', 'atr', 'volume']) {
+    for (const k of Object.keys(d.ind[name])) if (cur.ind[name][k] !== d.ind[name][k]) (ind[name] = ind[name] || {})[k] = cur.ind[name][k];
+  }
+  if (cur.ind.structure.on !== d.ind.structure.on) ind.structure = { on: cur.ind.structure.on };
+  for (const k of Object.keys(SPEC.hz)) if (cur.cfg[k] !== d.cfg[k]) cfg[k] = cur.cfg[k];
+  if (JSON.stringify(cur.cfg.tfs) !== JSON.stringify(d.cfg.tfs)) cfg.tfs = cur.cfg.tfs.map(([t, w]) => [t, w]);
+  for (const k of Object.keys(SPEC.struct)) if (cur.cfg.struct[k] !== d.cfg.struct[k]) (cfg.struct = cfg.struct || {})[k] = cur.cfg.struct[k];
+  const out = {};
+  if (Object.keys(ind).length) out.ind = ind;
+  if (Object.keys(cfg).length) out.cfg = cfg;
+  return Object.keys(out).length ? out : null;
+}
+
+// Проверка и очистка набора настроек целиком (например, при загрузке из файла): неизвестные классы, горизонты и поля отбрасываются, значения проверяются.
+export function normalizeAll(obj) {
+  const out = {};
+  if (!obj || typeof obj !== 'object') return out;
+  for (const c of Object.keys(CLASSES)) for (const hz of HORIZON_KEYS) {
+    const o = obj[c] && obj[c][hz];
+    if (!o) continue;
+    const diff = diffOverride(c, hz, resolveProfile(c, hz, o));
+    if (diff) (out[c] = out[c] || {})[hz] = diff;
+  }
+  if (obj._on && typeof obj._on === 'object') for (const c of Object.keys(CLASSES)) if (typeof obj._on[c] === 'boolean') (out._on = out._on || {})[c] = obj._on[c];
+  return out;
+}
