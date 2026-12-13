@@ -1,19 +1,45 @@
+// Синхронизация данных аккаунта между устройствами через Google Таблицу (sheets/Code.gs и sheets/Sync.gs).
+// У каждого ключа данных на сервере есть номер версии. Устройство отправляет изменённые ключи вместе с версией, на которой они основаны: если на сервере версия выше,
+// запись не принимается, а устройство получает свежее значение, объединяет по правилам engine/syncmerge.js и отправляет повторно. Кабинет и журнал уходят сразу после изменения.
+import { mergeKey } from './engine/syncmerge.js';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const RES = new Set(['ig_user', 'ig_users', 'ig_sound', 'ig_bsize', 'ig_theme']);
+const DEL = '__deleted__', LABEL = { ig_cabinet: 'Кабинет', ig_cabinetbak: 'Копия кабинета', ig_journal: 'Журнал' };
 const profile = localStorage.getItem('ig_user') || '';
 const PFX = profile ? 'u:' + profile + ':' : '';
-const MK = 'cloud2_' + profile;
+const MK = 'cloud3_' + profile;
 const MSG = { auth: 'Неверное имя или пароль.', nouser: 'Такого имени нет в облаке: создайте аккаунт.', locked: 'Слишком много неверных попыток, подождите 10 минут.', bad: 'Некорректный запрос.', rate: 'Слишком частые запросы, подождите минуту.' };
-let cfg = null, meta = rdMeta(), busy = false, applying = false, timer = 0, status = '';
+let cfg = null, meta = rdMeta(), busy = false, again = false, applying = false, timer = 0, timerAt = 0, status = '', lastOk = 0;
 
-function rdMeta() { try { return JSON.parse(localStorage.getItem('cloud2_' + profile)) || { ver: '', dirty: false }; } catch { return { ver: '', dirty: false }; } }
-const saveMeta = (m) => { meta = m; localStorage.setItem(MK, JSON.stringify(m)); };
+function rdMeta() {
+  try { const m = JSON.parse(localStorage.getItem('cloud3_' + profile)); if (m && typeof m === 'object') return { ver: Number(m.ver) || 0, revs: m.revs || {}, dirty: m.dirty || {}, init: !!m.init }; } catch { /* нет метаданных */ }
+  return { ver: 0, revs: {}, dirty: {}, init: false };
+}
+const saveMeta = () => { try { localStorage.setItem(MK, JSON.stringify(meta)); } catch { /* нет места */ } };
 const tok = () => sessionStorage.getItem('cloud_tok') || localStorage.getItem('cloud_tok');
 const accounts = () => { try { return JSON.parse(localStorage.getItem('auth_accounts')) || {}; } catch { return {}; } };
 const sesName = () => { try { const s = JSON.parse(sessionStorage.getItem('auth_session') || localStorage.getItem('auth_session')); return s ? s.name : null; } catch { return null; } };
 const active = () => !!(cfg && tok() && profile && accounts()[profile] && sesName() === profile);
 const b64 = (u8) => btoa(String.fromCharCode(...u8));
+
+// Прямой доступ к хранилищу, минуя подмену ключей по профилю (как в login.js).
+function raw() {
+  const fr = document.createElement('iframe');
+  fr.style.display = 'none'; document.body.appendChild(fr);
+  const P = fr.contentWindow.Storage.prototype;
+  return { get: (k) => P.getItem.call(localStorage, k), set: (k, v) => P.setItem.call(localStorage, k, v), rm: (k) => P.removeItem.call(localStorage, k), done: () => fr.remove() };
+}
+function rawKeys() { const out = []; for (let i = 0; i < localStorage.length; i++) out.push(localStorage.key(i)); return out; }
+
+// Метка сброса в config/sheets.json (поле epoch): при смене метки устройство один раз стирает свои аккаунты и данные приложения.
+function resetAll(epoch) {
+  const st = raw();
+  rawKeys().filter((k) => /^(ig_|u:|auth_|cloud)/.test(k) && k !== 'cloud_epoch').forEach((k) => st.rm(k));
+  st.set('cloud_epoch', epoch); st.done();
+  sessionStorage.removeItem('auth_session'); sessionStorage.removeItem('cloud_tok');
+  location.reload();
+}
 
 async function deriveToken(name, pw) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
@@ -49,84 +75,140 @@ function collect() {
   }
   return out;
 }
-function mergeData(server, local) {
-  const out = { ...server };
-  for (const [k, lv] of Object.entries(local)) {
-    const sv = server[k];
-    if (sv == null) { out[k] = lv; continue; }
-    try {
-      const a = JSON.parse(sv), b = JSON.parse(lv);
-      if (Array.isArray(a) && Array.isArray(b) && [...a, ...b].every((x) => x && typeof x === 'object' && 'id' in x)) {
-        const m = new Map(a.map((x) => [x.id, x])); b.forEach((x) => m.set(x.id, x));
-        out[k] = JSON.stringify([...m.values()]); continue;
-      }
-    } catch { /* not JSON */ }
-    out[k] = lv;
-  }
-  return out;
-}
-function applyLocal(data) {
-  let changed = false;
-  applying = true;
-  const cur = collect();
-  for (const k of Object.keys(cur)) if (!(k in data)) { localStorage.removeItem(k); changed = true; }
-  for (const [k, v] of Object.entries(data)) if (cur[k] !== v) { localStorage.setItem(k, v); changed = true; }
-  applying = false;
-  return changed;
+function setLocal(k, v) { applying = true; try { localStorage.setItem(k, v); } finally { applying = false; } }
+function removeLocal(k) { applying = true; try { localStorage.removeItem(k); } finally { applying = false; } }
+
+function reloadSoon() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { status = 'Получены новые данные: страница обновится, когда вы закончите ввод.'; draw(); setTimeout(reloadSoon, 8000); return; }
+  location.reload();
 }
 
-async function push() {
-  if (!active() || busy) return;
-  busy = true; clearTimeout(timer);
+// Один цикл синхронизации: отправить изменённые ключи, получить чужие изменения, объединить, при конфликте повторить (до четырёх кругов).
+async function sync(manual) {
+  if (!active()) return;
+  if (busy) { again = true; return; }
+  busy = true; clearTimeout(timer); timerAt = 0;
+  let changed = false;
   try {
-    const j = await post('save', { d: collect() }, 60000);
-    saveMeta({ ver: j.ver, dirty: false });
-    status = 'Сохранено в Google Таблице в ' + new Date().toLocaleTimeString('ru-RU', { timeStyle: 'short' });
-  } catch (e) { status = 'Не удалось сохранить в таблицу: ' + e.message; }
+    if (!meta.init) { Object.keys(collect()).forEach((k) => { meta.dirty[k] = 1; }); meta.init = true; saveMeta(); }
+    for (let round = 0; round < 4; round++) {
+      const d = {}, bk = {};
+      for (const k of Object.keys(meta.dirty)) { const v = localStorage.getItem(k); d[k] = v === null ? null : v; bk[k] = meta.revs[k] || 0; }
+      const j = await post('sync', { since: meta.ver, d, bk }, 60000);
+      for (const [k, rev] of Object.entries(j.applied || {})) { meta.revs[k] = rev; delete meta.dirty[k]; }
+      const incoming = { ...(j.delta || {}), ...(j.conflicts || {}) }, choices = [];
+      for (const [k, o] of Object.entries(incoming)) {
+        const conflict = !!(j.conflicts && j.conflicts[k]) || !!meta.dirty[k];
+        if (!conflict) { if (o.value === DEL) removeLocal(k); else setLocal(k, o.value); meta.revs[k] = o.rev; changed = true; continue; }
+        const mine = localStorage.getItem(k);
+        if (o.value === DEL) { meta.revs[k] = o.rev; continue; }
+        if (mine === null) { setLocal(k, o.value); meta.revs[k] = o.rev; delete meta.dirty[k]; changed = true; continue; }
+        const r = mergeKey(k, mine, o.value);
+        if (!r.ok) { choices.push([k, o]); continue; }
+        meta.revs[k] = o.rev;
+        if (r.value !== mine) { setLocal(k, r.value); changed = true; }
+        if (r.value === o.value) delete meta.dirty[k]; else meta.dirty[k] = 1;
+      }
+      meta.ver = Number(j.ver) || meta.ver;
+      for (const [k, o] of choices) {
+        const cloud = confirm('«' + (LABEL[k] || k) + '» изменён на другом устройстве, и версии нельзя объединить автоматически.\n\nОК: взять облачную версию (изменения этого устройства будут потеряны).\nОтмена: оставить версию этого устройства (облачная будет заменена).');
+        meta.revs[k] = o.rev;
+        if (cloud) { setLocal(k, o.value); delete meta.dirty[k]; changed = true; } else meta.dirty[k] = 1;
+      }
+      saveMeta();
+      if (!Object.keys(meta.dirty).length) break;
+    }
+    lastOk = Date.now();
+    status = (manual ? 'Синхронизировано' : 'Сохранено') + ' в ' + new Date().toLocaleTimeString('ru-RU', { timeStyle: 'short' }) + (Object.keys(meta.dirty).length ? '. Часть изменений ещё отправляется.' : '.');
+  } catch (e) {
+    if (e.code === 'auth') { try { sessionStorage.removeItem('cloud_tok'); localStorage.removeItem('cloud_tok'); } catch { /* нет доступа */ } status = 'Пароль изменён на другом устройстве или неверен: выйдите и войдите снова.'; }
+    else status = 'Нет связи с таблицей: ' + e.message + '. Изменения сохранены на устройстве и уйдут при появлении связи.';
+    saveMeta();
+  }
   busy = false; draw();
+  if (changed) reloadSoon();
+  if (again) { again = false; setTimeout(sync, 200); }
 }
-async function pull(manual) {
-  if (!active() || busy) return;
-  busy = true;
+
+// Лёгкая проверка: сравнивается только номер версии, полная загрузка идёт, если он изменился.
+async function ping() {
+  if (!active() || busy || document.hidden) return;
   try {
-    let j;
-    try { j = await post('load', null, 45000); } catch (e) { if (e.code === 'nouser') { await post('reg'); j = { ver: '', data: {} }; } else throw e; }
-    busy = false;
-    if (!j.ver) { saveMeta({ ...meta, dirty: true }); await push(); return; }
-    if (meta.dirty) {
-      const changed = applyLocal(mergeData(j.data || {}, collect()));
-      await push();
-      if (changed) location.reload();
-    } else if (j.ver !== meta.ver) {
-      const changed = applyLocal(j.data || {});
-      saveMeta({ ver: j.ver, dirty: false });
-      status = 'Данные обновлены из таблицы.';
-      if (changed) { location.reload(); return; }
-    } else if (manual) status = 'Всё актуально.';
-  } catch (e) { busy = false; status = 'Нет связи с таблицей: ' + e.message; }
-  draw();
+    const j = await post('ping', null, 15000); lastOk = Date.now();
+    if (Number(j.ver) !== meta.ver || Object.keys(meta.dirty).length) sync();
+  } catch (e) { if (e.code === 'auth') sync(); }
 }
 
 const SP = Storage.prototype, setI = SP.setItem, delI = SP.removeItem;
-const dirty = () => { if (!active() || applying) return; saveMeta({ ...meta, dirty: true }); clearTimeout(timer); timer = setTimeout(push, 3000); };
-SP.setItem = function (k, v) { const r = setI.call(this, k, v); if (typeof k === 'string' && k.startsWith('ig_') && !RES.has(k)) dirty(); return r; };
-SP.removeItem = function (k) { const r = delI.call(this, k); if (typeof k === 'string' && k.startsWith('ig_') && !RES.has(k)) dirty(); return r; };
+const critical = (k) => k === 'ig_cabinet' || k === 'ig_journal';
+function markDirty(name) {
+  if (!active() || applying) return;
+  meta.dirty[name] = 1; saveMeta();
+  const due = Date.now() + (critical(name) ? 400 : 3000);
+  if (!timerAt || due < timerAt) { clearTimeout(timer); timerAt = due; timer = setTimeout(() => { timerAt = 0; sync(); }, due - Date.now()); }
+}
+SP.setItem = function (k, v) { const r = setI.call(this, k, v); if (typeof k === 'string' && k.startsWith('ig_') && !RES.has(k)) markDirty(k); return r; };
+SP.removeItem = function (k) { const r = delI.call(this, k); if (typeof k === 'string' && k.startsWith('ig_') && !RES.has(k)) markDirty(k); return r; };
 
 function draw() {
   const box = $('shBox'); if (!box) return;
   if (!cfg) { box.innerHTML = '<h3>Облако</h3><p class="hint">Сохранение в Google Таблицу не подключено. Инструкция в файле <b>sheets/README.md</b> репозитория.</p>'; return; }
   if (!accounts()[profile]) { box.innerHTML = '<h3>Облако</h3><p class="hint">Войдите под своим именем: тогда данные будут сохраняться в Google Таблицу.</p>'; return; }
-  if (!active()) { box.innerHTML = '<h3>Облако</h3><p class="hint">Чтобы включить сохранение в Google Таблицу, выйдите и войдите снова с паролем.</p>'; return; }
-  box.innerHTML = `<h3>Облако</h3><p>Данные аккаунта <b>${esc(profile)}</b> сохраняются в Google Таблице и открываются на других устройствах по тому же имени и паролю.</p><p class="hint">${esc(status)}</p><button class="btn sm ghost" id="shSync">Синхронизировать</button>`;
-  $('shSync').onclick = () => { status = 'Синхронизирую…'; draw(); push().then(() => pull(true)); };
+  if (!active()) { box.innerHTML = '<h3>Облако</h3><p class="hint">Чтобы включить сохранение в Google Таблицу, выйдите и войдите снова с паролем.</p>' + (status ? `<p class="hint">${esc(status)}</p>` : ''); return; }
+  const n = Object.keys(meta.dirty).length;
+  box.innerHTML = `<h3>Облако</h3><p>Данные аккаунта <b>${esc(profile)}</b> сохраняются в Google Таблице и открываются на других устройствах по тому же имени и паролю. Новое с другого устройства подтягивается само (проверка раз в 25 секунд и при возврате на вкладку), кабинет и журнал отправляются сразу.</p><p class="hint">${esc(status)}${n ? ' Ждут отправки: ' + n + '.' : ''}${lastOk ? ' Последняя связь: ' + new Date(lastOk).toLocaleTimeString('ru-RU', { timeStyle: 'short' }) + '.' : ''}</p><button class="btn sm ghost" id="shSync">Синхронизировать</button>`;
+  $('shSync').onclick = () => { status = 'Синхронизирую…'; draw(); sync(true); };
 }
 function mount() {
   const lg = $('lgBox');
-  if (!lg || $('shBox')) return;
-  const b = document.createElement('div'); b.id = 'shBox';
-  lg.after(b); draw();
-  const out = $('lgOut');
-  if (out) out.addEventListener('click', () => { sessionStorage.removeItem('cloud_tok'); localStorage.removeItem('cloud_tok'); }, true);
+  if (lg && !$('shBox')) {
+    const b = document.createElement('div'); b.id = 'shBox';
+    lg.after(b); draw();
+    const out = $('lgOut');
+    if (out) out.addEventListener('click', () => { sessionStorage.removeItem('cloud_tok'); localStorage.removeItem('cloud_tok'); }, true);
+  }
+  hookAccount();
+}
+
+// Смена пароля и удаление аккаунта доходят до сервера: иначе пароль в облаке расходился бы с локальным, а данные оставались бы в таблице.
+async function localHash(pw) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+  const h = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 150000 }, key, 256));
+  return { s: b64(salt), h: b64(h), i: 150000 };
+}
+async function changePw(e) {
+  if (!active()) return;
+  e.stopImmediatePropagation(); e.preventDefault();
+  const msg = (t) => { const m = $('lgMsg'); if (m) m.textContent = t; };
+  const old = prompt('Текущий пароль:'); if (old == null) return;
+  const nw = prompt('Новый пароль (от 6 символов):'); if (!nw || nw.length < 6) { msg('Пароль не изменён: нужно не менее 6 символов.'); return; }
+  try {
+    const t = await deriveToken(profile, old), t2 = await deriveToken(profile, nw);
+    await call({ a: 'pw', n: profile, t, t2 }, 25000);
+    const all = accounts(); all[profile] = { ...all[profile], ...(await localHash(nw)) }; localStorage.setItem('auth_accounts', JSON.stringify(all));
+    sessionStorage.setItem('cloud_tok', t2); if (localStorage.getItem('cloud_tok')) localStorage.setItem('cloud_tok', t2);
+    msg('Пароль изменён на этом устройстве и в облаке. На других устройствах войдите заново с новым паролем.');
+  } catch (er) { msg(er.code === 'auth' ? 'Текущий пароль неверный.' : 'Пароль не изменён: ' + er.message); }
+}
+async function dropAccount(e) {
+  if (!active()) return;
+  e.stopImmediatePropagation(); e.preventDefault();
+  const msg = (t) => { const m = $('lgMsg'); if (m) m.textContent = t; };
+  const pw = prompt('Чтобы удалить аккаунт «' + profile + '» и все его данные в облаке и на этом устройстве, введите пароль:'); if (!pw) return;
+  let t;
+  try { t = await deriveToken(profile, pw); await call({ a: 'chk', n: profile, t }, 25000); } catch (er) { msg(er.code === 'auth' ? 'Пароль неверный.' : 'Не удалось проверить пароль: ' + er.message); return; }
+  if (!confirm('Удалить аккаунт и его данные в облаке и на этом устройстве безвозвратно?')) return;
+  try { await call({ a: 'drop', n: profile, t }, 40000); } catch (er) { msg('Облако не ответило, аккаунт не удалён: ' + er.message); return; }
+  const st = raw(); rawKeys().filter((k) => k.startsWith('u:' + profile + ':') || k === MK).forEach((k) => st.rm(k)); st.done();
+  const all = accounts(); delete all[profile]; localStorage.setItem('auth_accounts', JSON.stringify(all));
+  sessionStorage.removeItem('auth_session'); localStorage.removeItem('auth_session'); sessionStorage.removeItem('cloud_tok'); localStorage.removeItem('cloud_tok');
+  localStorage.setItem('ig_user', ''); location.reload();
+}
+function hookAccount() {
+  const pw = $('lgPw'), del = $('lgDel');
+  if (pw && !pw.__cloud) { pw.__cloud = true; pw.addEventListener('click', changePw, true); }
+  if (del && !del.__cloud) { del.__cloud = true; del.addEventListener('click', dropAccount, true); }
 }
 
 function hookGate() {
@@ -160,6 +242,9 @@ function hookGate() {
         const h = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 150000 }, key, 256));
         all[name] = { s: b64(salt), h: b64(h), i: 150000, c: Date.now() };
         localStorage.setItem('auth_accounts', JSON.stringify(all));
+      } else {
+        // Аккаунт уже есть на устройстве: сверяем пароль с облаком, чтобы смена пароля на другом устройстве не оставила здесь молчаливый обрыв синхронизации.
+        try { await attempt({ a: 'chk', n: name, t }); } catch (er) { if (er.code === 'auth') throw er; }
       }
       sessionStorage.setItem('cloud_tok', t);
       if ($('gRem').checked) localStorage.setItem('cloud_tok', t); else localStorage.removeItem('cloud_tok');
@@ -168,7 +253,7 @@ function hookGate() {
     } catch (err) {
       clearInterval(iv); if (bar) bar.hidden = true;
       go.disabled = false;
-      msg(err.code === 'auth' && up ? 'Это имя уже занято в облаке с другим паролем.' : err.code === 'auth' ? 'Неверное имя или пароль (проверено в таблице).' : err.code === 'net' ? 'Нет связи с таблицей: ' + err.message + '. Нажмите «Войти» ещё раз или смените сеть (Wi‑Fi, мобильный интернет, VPN).' : err.message);
+      msg(err.code === 'auth' && up ? 'Это имя уже занято в облаке с другим паролем.' : err.code === 'auth' ? 'Неверное имя или пароль (проверено в таблице). Если вы меняли пароль на другом устройстве, введите новый.' : err.code === 'net' ? 'Нет связи с таблицей: ' + err.message + '. Нажмите «Войти» ещё раз или смените сеть (Wi‑Fi, мобильный интернет, VPN).' : err.message);
     }
   }, true);
 }
@@ -176,8 +261,10 @@ function hookGate() {
 (async () => {
   try { cfg = await fetch('config/sheets.json', { cache: 'no-store' }).then((r) => r.json()); } catch { cfg = null; }
   if (!cfg || !cfg.url) cfg = null;
+  if (cfg && cfg.epoch) { const st = raw(), cur = st.get('cloud_epoch'); st.done(); if (cur !== cfg.epoch) { resetAll(cfg.epoch); return; } }
   new MutationObserver(() => { mount(); if (cfg) hookGate(); }).observe(document.body, { childList: true, subtree: true });
   mount(); if (cfg) hookGate();
-  if (active()) { pull(); setInterval(() => pull(), 90000); }
-  document.addEventListener('visibilitychange', () => { if (!active()) return; if (document.hidden) { if (meta.dirty) push(); } else pull(); });
+  if (active()) { sync(); setInterval(ping, 25000); }
+  document.addEventListener('visibilitychange', () => { if (!active()) return; if (document.hidden) { if (Object.keys(meta.dirty).length) sync(); } else sync(); });
+  window.addEventListener('online', () => { if (active()) sync(); });
 })();
