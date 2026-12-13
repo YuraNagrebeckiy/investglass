@@ -21,6 +21,11 @@ import './netcheck.js';
 import './desc.js';
 import './profilepanel.js';
 import './journalreport.js';
+import './planlevels.js';
+import './entryplan.js';
+import './ideadrag.js';
+import './exitsnap.js';
+import './levelsrep.js';
 import { setMode, usedSnapshot } from './data/moex.js';
 import * as okx from './data/okx.js';
 
