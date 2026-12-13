@@ -17,7 +17,7 @@ export const panelHtml = () => `<details style="margin-top:10px"><summary><b>К�
 
 // Разбор конкретного актива: каждое условие, его значение и что оно значит.
 export function whyHtml(r) {
-  const cfg = HZ[r.horizon], side = r.dir === 'short' ? 'short' : 'Long';
+  const cfg = r.cfg ? { ...HZ[r.horizon], ...r.cfg } : HZ[r.horizon], side = r.dir === 'short' ? 'short' : 'Long';
   const per = Object.entries(r.detail || {}).map(([tf, l]) => `<li><b>${esc(tf)}</b>: тренд ${dot(l.ema)} ${esc(lightName(l.ema))}. ${esc(lightNote('ema', l.ema, l.rsiValue, r.dir))} Импульс ${dot(l.macd)} ${esc(lightName(l.macd))}. ${esc(lightNote('macd', l.macd, l.rsiValue, r.dir))} ${dot(l.rsi)} ${esc(lightNote('rsi', l.rsi, l.rsiValue, r.dir))}</li>`).join('');
   const dist = Math.abs(r.price - r.stop);
   const vol = Number.isFinite(r.volRatio) ? `Объём последней закрытой свечи ${nf(r.volRatio, 2)} от среднего: ${r.volRatio >= 1 ? 'выше обычного, интерес к движению есть' : 'ниже среднего, но выше порога 0,5'}.` : 'Объёма в данных нет (например, валюта), эта проверка не применялась.';

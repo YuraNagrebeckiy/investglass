@@ -111,8 +111,8 @@ export function saveOverride(storage, cls, hz, override) {
 }
 export const profileFor = (all, cls, hz) => resolveProfile(cls, hz, all && all[classOf(cls)] && all[classOf(cls)][hz]);
 
-// Какие классы участвуют в анализе. Хранится рядом с переопределениями в ключе _on. Валюты и облигации по умолчанию выключены: для них анализ ещё не подключён.
-export const DEFAULT_ENABLED = { crypto: true, stock: true, fund: true, metal: true, fx: false, bond: false };
+// Какие классы участвуют в анализе. Хранится рядом с переопределениями в ключе _on. Облигации по умолчанию выключены: в «Общий анализ» они не входят. Остальные классы участвуют, как и раньше.
+export const DEFAULT_ENABLED = { crypto: true, stock: true, fund: true, metal: true, fx: true, bond: false };
 export function isEnabled(all, cls) {
   const c = classOf(cls), v = all && all._on && all._on[c];
   return typeof v === 'boolean' ? v : DEFAULT_ENABLED[c];

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluate, PRESETS, HORIZONS } from '../src/engine/signal.js';
 import { judge, HZ } from '../src/engine/scan.js';
+import { whyHtml } from '../src/learn.js';
 import { CLASSES, classOf, defaultProfile, resolveProfile, toPreset, loadOverrides, saveOverride, profileFor, diffOverride, normalizeAll, isEnabled, setEnabled } from '../src/engine/profile.js';
 
 const rng = (seed) => () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
@@ -122,13 +123,13 @@ test('в хранилище попадают только отличия от с
   assert.deepEqual(loadOverrides(ls), {});
 });
 
-test('классы включаются и выключаются отдельно, по умолчанию валюты и облигации выключены', () => {
+test('классы включаются и выключаются отдельно, по умолчанию участвуют все, кроме облигаций', () => {
   const ls = mem();
-  assert.equal(isEnabled(loadOverrides(ls), 'crypto'), true);
-  assert.equal(isEnabled(loadOverrides(ls), 'fx'), false);
-  setEnabled(ls, 'crypto', false); setEnabled(ls, 'fx', true);
+  for (const c of ['crypto', 'stock', 'fund', 'metal', 'fx']) assert.equal(isEnabled(loadOverrides(ls), c), true, c);
+  assert.equal(isEnabled(loadOverrides(ls), 'bond'), false);
+  setEnabled(ls, 'crypto', false); setEnabled(ls, 'bond', true);
   const all = loadOverrides(ls);
-  assert.equal(isEnabled(all, 'crypto'), false); assert.equal(isEnabled(all, 'fx'), true); assert.equal(isEnabled(all, 'stock'), true);
+  assert.equal(isEnabled(all, 'crypto'), false); assert.equal(isEnabled(all, 'bond'), true); assert.equal(isEnabled(all, 'stock'), true);
   saveOverride(ls, 'crypto', 'mid', { cfg: { stopK: 3 } });
   assert.equal(isEnabled(loadOverrides(ls), 'crypto'), false);
 });
@@ -137,4 +138,29 @@ test('загрузка настроек из файла: лишнее и нев�
   const clean = normalizeAll({ crypto: { mid: { ind: { rsi: { period: 9, over: 5 } }, cfg: { stopK: 99, tpK: 5 } }, weird: { a: 1 } }, ghost: { mid: { cfg: { stopK: 2 } } }, _on: { crypto: false, fx: 'да' }, junk: 1 });
   assert.deepEqual(clean, { crypto: { mid: { ind: { rsi: { period: 9 } }, cfg: { tpK: 5 } } }, _on: { crypto: false } });
   assert.deepEqual(normalizeAll(null), {}); assert.deepEqual(normalizeAll('x'), {});
+});
+
+test('результат отбора несёт реальные стоп, тейк и порог из профиля', () => {
+  const a = asset('crypto'), p = resolveProfile('crypto', 'mid', { cfg: { stopK: 1.2, tpK: 5, minRR: 1 } });
+  let n = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const r = judge(a, byTf(seed), 'mid', { profile: p });
+    if (!r) continue;
+    n++;
+    assert.equal(r.cfg.stopK, 1.2); assert.equal(r.cfg.tpK, 5); assert.equal(r.cfg.minRR, 1);
+  }
+  assert.ok(n >= 1);
+  const d = judge(a, byTf(1), 'mid', {}) || judge(asset('stock'), byTf(2), 'mid', {});
+  if (d) assert.equal(d.cfg.stopK, HZ.mid.stopK);
+});
+
+test('разбор актива в карточке показывает стоп и тейк из настроек, а не стандартные', () => {
+  const a = asset('crypto'), p = resolveProfile('crypto', 'mid', { cfg: { stopK: 1.2, tpK: 5, minRR: 1 } });
+  let r = null;
+  for (let seed = 1; seed <= 12 && !r; seed++) r = judge(a, byTf(seed), 'mid', { profile: p });
+  assert.ok(r);
+  const html = whyHtml(r);
+  assert.ok(html.includes('Стоп 1.2×ATR')); assert.ok(html.includes('цель 5×ATR')); assert.ok(html.includes('при пороге 1.'));
+  const plain = whyHtml({ ...r, cfg: undefined });
+  assert.ok(plain.includes('Стоп 2×ATR'));
 });

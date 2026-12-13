@@ -61,7 +61,7 @@ export function judge(a, byTf, hz, o = {}) {
     return {
       id: a.id, name: a.name, market: a.market, dir, needMargin: dir === 'short' && (a.market === 'stock' || a.market === 'fund' || a.market === 'metal'),
       price, atr, atrPct: (atr / price) * 100, consensus: ev.consensus, lights: ev.indicators, detail: ev.detail, tfs: used, volRatio: Number.isFinite(ev.volRatio) ? ev.volRatio : null,
-      stop: price - d * cfg.stopK * atr, tp: price + d * cfg.tpK * atr, rr, fee: a.fee ?? 0.001, mainTf, main: byTf[mainTf] || [], byTf, horizon: hz, structure,
+      stop: price - d * cfg.stopK * atr, tp: price + d * cfg.tpK * atr, rr, fee: a.fee ?? 0.001, mainTf, main: byTf[mainTf] || [], byTf, horizon: hz, structure, cfg: { stopK: cfg.stopK, tpK: cfg.tpK, minRR: cfg.minRR, minTfs: cfg.minTfs, struct: cfg.struct },
       score: ev.consensus * Math.min(rr, 4) * (structure && structure.quality === 'pullback' ? 1.15 : 1),
     };
   }
