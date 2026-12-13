@@ -15,7 +15,11 @@ const LIGHT = { green: 1, yellow: 0, red: -1 };
 const toLight = (s) => (s >= 0.5 ? 'green' : s <= -0.25 ? 'red' : 'yellow');
 
 // Минимум свечей, при котором MACD (35), RSI, ATR и вторая EMA считаются полностью.
-export const minBars = (preset = PRESETS.stocks) => Math.max(35, (preset.emaSet && preset.emaSet[1]) || 0);
+// Параметры из профиля (preset.macd, rsiPeriod, atrPeriod) могут увеличить это число; без них результат прежний.
+export const minBars = (preset = PRESETS.stocks) => {
+  const [f, sl, sg] = preset.macd || [12, 26, 9];
+  return Math.max(35, (preset.emaSet && preset.emaSet[1]) || 0, sl + sg, (preset.rsiPeriod || 14) + 1, (preset.atrPeriod || 14) + 1, f + 1);
+};
 
 // Относительный объём: объём предпоследней свечи к среднему объёму 20 свечей перед ней. Предпоследняя точно завершена,
 // а последняя у Мосбиржи может ещё формироваться и давала бы заниженный объём. Если объёмов нет (валюта, часть копий), результат NaN.
@@ -30,7 +34,7 @@ export function volumeRatio(candles) {
 export function lights(candles, dir, preset = PRESETS.stocks) {
   const c = candles.map((x) => x.c), h = candles.map((x) => x.h), l = candles.map((x) => x.l);
   const d = dir === 'short' ? -1 : 1;
-  const m = macd(c), r = rsi(c), a = atr(h, l, c);
+  const m = macd(c, ...(preset.macd || [12, 26, 9])), r = rsi(c, preset.rsiPeriod || 14), a = atr(h, l, c, preset.atrPeriod || 14);
   const [e1, e2, e3] = preset.emaSet.map((n) => ema(c, n));
   const px = last(c), hist = last(m.hist), prev = m.hist[m.hist.length - 2], A = last(a);
   const E1 = last(e1), E2 = last(e2), e3ok = Number.isFinite(last(e3)), E3 = e3ok ? last(e3) : E2;
@@ -54,23 +58,27 @@ export function lights(candles, dir, preset = PRESETS.stocks) {
 }
 
 export function evaluate(byTf, dir, horizon = 'mid', preset = PRESETS.stocks) {
-  const agg = { macd: 0, ema: 0, rsi: 0 };
+  // Профиль может выключить отдельные индикаторы (preset.use.<имя> === false): они не участвуют ни в оценке, ни в итоговом цвете.
+  const keys = ['macd', 'ema', 'rsi'].filter((k) => !preset.use || preset.use[k] !== false);
+  const agg = Object.fromEntries(keys.map((k) => [k, 0]));
   let wsum = 0, atrRef = NaN, price = NaN, volSum = 0, volW = 0;
   const detail = {};
   const need = minBars(preset);
-  for (const [tf, wt] of HORIZONS[horizon]) {
+  const tfs = (preset.tfs && preset.tfs[horizon]) || HORIZONS[horizon];
+  for (const [tf, wt] of tfs) {
     if (!byTf[tf] || byTf[tf].length < need) continue;
     const L = lights(byTf[tf], dir, preset);
     detail[tf] = L; wsum += wt;
-    for (const k of ['macd', 'ema', 'rsi']) agg[k] += LIGHT[L[k]] * wt;
+    for (const k of keys) agg[k] += LIGHT[L[k]] * wt;
     if (Number.isFinite(L.volRatio)) { volSum += L.volRatio * wt; volW += wt; }
     atrRef = L.atr; price = L.price;
   }
+  if (!keys.length) return { overall: 'red', indicators: {}, detail: {}, reason: 'нет включённых индикаторов' };
   if (!wsum) return { overall: 'red', indicators: {}, detail, reason: 'нет данных' };
   const indicators = {};
   for (const k of Object.keys(agg)) indicators[k] = toLight(agg[k] / wsum);
   const vals = Object.values(indicators);
   const overall = vals.every((x) => x === 'green') ? 'green' : vals.some((x) => x === 'red') ? 'red' : 'yellow';
-  const score = Object.values(agg).reduce((s, x) => s + x, 0) / (3 * wsum);
+  const score = Object.values(agg).reduce((s, x) => s + x, 0) / (keys.length * wsum);
   return { overall, indicators, detail, consensus: score, atr: atrRef, price, volRatio: volW ? volSum / volW : NaN };
 }

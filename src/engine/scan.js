@@ -3,6 +3,7 @@
 // Модуль не знает о странице и источниках данных: загрузка свечей передаётся снаружи, поэтому его легко проверять.
 import { evaluate, HORIZONS, PRESETS } from './signal.js';
 import { structureCheck } from './structure.js';
+import { toPreset } from './profile.js';
 
 // struct: len — длина свинга (свечей с каждой стороны), impulseK — минимальный ход до пробоя для order block в ATR, fvgK — минимальный разрыв FVG в ATR, blockK — расстояние до противоположной зоны в ATR.
 export const HZ = {
@@ -31,7 +32,13 @@ export function netRR(price, atr, stopK, tpK, feeRate) {
 export const closedOnly = (c) => (Array.isArray(c) && c.length && c[c.length - 1].closed === false ? c.slice(0, -1) : c);
 
 export function judge(a, byTf, hz, o = {}) {
-  const cfg = HZ[hz], evalFn = o.evalFn || evaluate, preset = a.market === 'crypto' ? PRESETS.crypto : PRESETS.stocks;
+  // o.profile (из engine/profile.js) заменяет жёсткие значения на настроенные; без него всё работает как раньше.
+  const prof = o.profile || null;
+  const cfg = prof ? { ...HZ[hz], ...prof.cfg } : HZ[hz], evalFn = o.evalFn || evaluate;
+  const preset = prof ? toPreset(prof) : a.market === 'crypto' ? PRESETS.crypto : PRESETS.stocks;
+  const minVol = prof ? (prof.ind.volume.on ? prof.ind.volume.min : 0) : MIN_VOL_RATIO;
+  const emaOn = !prof || prof.ind.ema.on;
+  const useStructure = prof && prof.ind.structure.on !== null ? prof.ind.structure.on : o.structure;
   const dirs = o.allowShort === false ? ['long'] : ['long', 'short'];
   const sig = Object.fromEntries(Object.entries(byTf).map(([tf, c]) => [tf, closedOnly(c)]));
   for (const dir of dirs) {
@@ -40,15 +47,15 @@ export function judge(a, byTf, hz, o = {}) {
     const used = Object.keys(ev.detail || {});
     if (used.length < cfg.minTfs) continue;
     const top = ev.detail[used[used.length - 1]];
-    if (top && top.ema === 'red') continue;
-    if (Number.isFinite(ev.volRatio) && ev.volRatio < MIN_VOL_RATIO) continue;
+    if (emaOn && top && top.ema === 'red') continue;
+    if (Number.isFinite(ev.volRatio) && ev.volRatio < minVol) continue;
     const price = Number.isFinite(+a.price) && +a.price > 0 ? +a.price : ev.price, atr = ev.atr;
     if (!(price > 0) || !(atr > 0)) continue;
     const rr = netRR(price, atr, cfg.stopK, cfg.tpK, a.fee ?? 0.001);
     if (!(rr >= cfg.minRR)) continue;
     const mainTf = cfg.main.find((t) => byTf[t] && byTf[t].length) || used[0];
     // Структура рынка на основном таймфрейме (включается параметром structure). Если свечей мало, правило не блокирует, а в результате помечается как непроверенное.
-    const structure = o.structure ? structureCheck(sig[mainTf], dir, cfg.struct) : null;
+    const structure = useStructure ? structureCheck(sig[mainTf], dir, cfg.struct) : null;
     if (structure && structure.ok === false) continue;
     const d = dir === 'short' ? -1 : 1;
     return {
@@ -61,7 +68,7 @@ export function judge(a, byTf, hz, o = {}) {
   return null;
 }
 
-export async function runScan(assets, hz, { load, concurrency = 6, onProgress = () => {}, isCancelled = () => false, evalFn, allowShort = true, structure = false } = {}) {
+export async function runScan(assets, hz, { load, concurrency = 6, onProgress = () => {}, isCancelled = () => false, evalFn, allowShort = true, structure = false, profileFor = null } = {}) {
   const out = [], stats = { total: assets.length, done: 0, noData: 0, passed: 0, current: '' };
   let i = 0;
   const worker = async () => {
@@ -70,9 +77,10 @@ export async function runScan(assets, hz, { load, concurrency = 6, onProgress = 
       stats.current = a.name || a.id;
       try {
         const byTf = {};
-        await Promise.all(tfList(hz).map(async (tf) => { try { const c = await load(a, tf); if (Array.isArray(c) && c.length) byTf[tf] = c; } catch { /* таймфрейм недоступен */ } }));
+        const prof = profileFor ? profileFor(a, hz) : null, tfs = prof ? prof.cfg.tfs.map(([t]) => t) : tfList(hz);
+        await Promise.all(tfs.map(async (tf) => { try { const c = await load(a, tf); if (Array.isArray(c) && c.length) byTf[tf] = c; } catch { /* таймфрейм недоступен */ } }));
         if (!Object.keys(byTf).length) stats.noData++;
-        else { const r = judge(a, byTf, hz, { evalFn, allowShort, structure }); if (r) { out.push(r); stats.passed++; } }
+        else { const r = judge(a, byTf, hz, { evalFn, allowShort, structure, profile: prof }); if (r) { out.push(r); stats.passed++; } }
       } catch { stats.noData++; }
       stats.done++;
       onProgress({ ...stats });
