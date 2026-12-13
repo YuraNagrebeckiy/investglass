@@ -2,17 +2,34 @@ export function scanOutcome(rec, cs) {
   const d = rec.dir === 'short' ? -1 : 1, t0 = Date.parse(rec.ts) / 1000;
   const dur = cs.length > 1 ? cs[1].t - cs[0].t : 3600;
   const bars = cs.filter((c) => c.t + dur > t0);
+  const at = levelsFn(rec);
   let mfe = 0, mae = 0, status = 'open', hitT = null, hitPrice = null;
   for (const c of bars) {
     const fav = d === 1 ? c.h : c.l, adv = d === 1 ? c.l : c.h;
     mfe = Math.max(mfe, d * (fav - rec.price) / rec.price);
     mae = Math.min(mae, d * (adv - rec.price) / rec.price);
-    const stopHit = d === 1 ? c.l <= rec.stop : c.h >= rec.stop, tpHit = d === 1 ? c.h >= rec.tp : c.l <= rec.tp;
-    if (stopHit) { status = 'stop'; hitT = c.t; hitPrice = rec.stop; break; }
-    if (tpHit) { status = 'tp'; hitT = c.t; hitPrice = rec.tp; break; }
+    const lv = at(c.t);
+    const stopHit = d === 1 ? c.l <= lv.stop : c.h >= lv.stop, tpHit = d === 1 ? c.h >= lv.tp : c.l <= lv.tp;
+    if (stopHit) { status = 'stop'; hitT = c.t; hitPrice = lv.stop; break; }
+    if (tpHit) { status = 'tp'; hitT = c.t; hitPrice = lv.tp; break; }
   }
   const last = bars.length ? bars[bars.length - 1] : cs[cs.length - 1];
   return { status, hitT, hitPrice, mfe, mae, last: last ? last.c : rec.price, lastT: last ? last.t : t0 };
+}
+
+// Уровни стопа и тейка, действовавшие в момент tSec (секунды): начальные, затем каждое ручное движение из rec.moves со своего времени.
+// Движение действует на свечи, которые начались не раньше него; свеча, внутри которой стоп передвинули, проверяется по прежнему уровню:
+// так передвинутый стоп не может задним числом «сработать» на свече, где его ещё не было. Без истории движений берутся текущие stop и tp записи.
+export function levelsFn(rec) {
+  const mv = (rec.moves || []).filter((m) => m && (m.kind === 'stop' || m.kind === 'tp') && Number.isFinite(Date.parse(m.ts)) && +m.to > 0).sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  if (!mv.length) return () => ({ stop: +rec.stop, tp: +rec.tp });
+  const first = (k) => { const m = mv.find((x) => x.kind === k); return m && +m.from > 0 ? +m.from : null; };
+  const init = { stop: rec.stop0 != null ? +rec.stop0 : first('stop') ?? +rec.stop, tp: rec.tp0 != null ? +rec.tp0 : first('tp') ?? +rec.tp };
+  return (tSec) => {
+    const lv = { ...init };
+    for (const m of mv) { if (Date.parse(m.ts) / 1000 <= tSec) lv[m.kind] = +m.to; else break; }
+    return lv;
+  };
 }
 
 // Число ночей между входом и выходом: считаются календарные сутки по московскому времени (брокеры берут плату и за выходные).
