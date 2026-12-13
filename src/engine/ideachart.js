@@ -9,7 +9,8 @@ const r1 = (x) => Number(x.toFixed(1));
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const LV_LAYER = { 'Вход': 'entry', 'Стоп': 'stop', 'Тейк': 'tp' };
 
-// o: { candles, dir: 'long'|'short', entry, stop, tp, sr: { supports: [{p}], resistances: [{p}] }, show, offset, future, ema: [12, 26], w, h, xlabel, title, layers, struct }
+// o: { candles, dir: 'long'|'short', entry, stop, tp, sr: { supports: [{p}], resistances: [{p}] }, show, offset, future, ema: [12, 26], w, h, xlabel, title, layers, struct, reco: { stop, tp } }
+// reco: рекомендованные приложением стоп и тейк, если вы поставили свои: рекомендация рисуется бледной линией, ваши уровни остаются основными.
 // layers: какие слои рисовать (по умолчанию сохранённый выбор), struct: готовые структурные слои (по умолчанию считаются по свечам).
 export function ideaChart(o) {
   const all = o.candles || [];
@@ -22,7 +23,8 @@ export function ideaChart(o) {
   const X = (i) => padL + (i + 0.5) * step, long = o.dir !== 'short', col = long ? UP : DN;
   const lv = [['Вход', o.entry, GREY], ['Стоп', o.stop, DN], ['Тейк', o.tp, UP]].filter((x) => Number.isFinite(x[1]));
   const lvShown = lv.filter((x) => L[LV_LAYER[x[0]]]);
-  let lo = Math.min(...cs.map((c) => c.l), ...lv.map((x) => x[1])), hi = Math.max(...cs.map((c) => c.h), ...lv.map((x) => x[1]));
+  const rv = o.reco ? [['Рек. стоп', o.reco.stop, DN, o.stop, 'stop'], ['Рек. тейк', o.reco.tp, UP, o.tp, 'tp']].filter((x) => Number.isFinite(x[1]) && Number.isFinite(x[3]) && Math.abs(x[1] - x[3]) > Math.abs(x[3]) * 1e-9 && L[x[4]]) : [];
+  let lo = Math.min(...cs.map((c) => c.l), ...lv.map((x) => x[1]), ...rv.map((x) => x[1])), hi = Math.max(...cs.map((c) => c.h), ...lv.map((x) => x[1]), ...rv.map((x) => x[1]));
   if (!(hi > lo)) hi = lo + 1;
   const span = hi - lo, inView = (p) => p > lo - span * 0.1 && p < hi + span * 0.1;
   const sr = [];
@@ -78,6 +80,7 @@ export function ideaChart(o) {
     });
   }
   lvShown.forEach(([, v, c]) => out.push(`<line x1="${padL}" x2="${xr}" y1="${r1(Y(v))}" y2="${r1(Y(v))}" stroke="${c}" stroke-width="1.3" stroke-dasharray="6 4"/>`));
+  rv.forEach(([, v, c]) => out.push(`<line x1="${padL}" x2="${xr}" y1="${r1(Y(v))}" y2="${r1(Y(v))}" stroke="${c}" stroke-width="1" stroke-dasharray="2 4" opacity=".5"/>`));
   if (atEnd && Number.isFinite(o.tp)) {
     const ex = xr - 6, y0 = Y(cs[n - 1].c), y1 = Y(o.tp), ang = Math.atan2(y1 - y0, ex - lx), ah = 7;
     if (L.tp) {
@@ -96,11 +99,13 @@ export function ideaChart(o) {
       out.push(`<text x="${r1(lx - 8)}" y="${r1(long ? ty + 15 : ty - 12)}" font-size="10" font-weight="600" text-anchor="end" fill="${col}">Вход</text>`);
     }
   }
-  const labels = [...lvShown.map(([t, v, c]) => ({ y: Y(v), text: `${t} ${lab(v)}`, color: c, bold: true })), ...sr.map((l) => ({ y: Y(l.p), text: `${l.text} ${lab(l.p)}`, color: l.color, bold: false }))].sort((a, b) => a.y - b.y);
+  const labels = [...lvShown.map(([t, v, c]) => ({ y: Y(v), text: `${t} ${lab(v)}`, color: c, bold: true })), ...rv.map(([t, v, c]) => ({ y: Y(v), text: `${t} ${lab(v)}`, color: c, bold: false })), ...sr.map((l) => ({ y: Y(l.p), text: `${l.text} ${lab(l.p)}`, color: l.color, bold: false }))].sort((a, b) => a.y - b.y);
   for (let i = 1; i < labels.length; i++) if (labels[i].y - labels[i - 1].y < 11) labels[i].y = labels[i - 1].y + 11;
   labels.forEach((l) => out.push(`<text x="${xr + 4}" y="${r1(l.y + 3)}" font-size="10"${l.bold ? ' font-weight="600"' : ''} fill="${l.color}">${esc(l.text)}</text>`));
   if (o.xlabel) [0, Math.floor((n - 1) / 2), n - 1].forEach((i, k) => out.push(`<text x="${r1(X(i))}" y="${H - 5}" font-size="10" text-anchor="${k === 0 ? 'start' : k === 2 ? 'end' : 'middle'}" fill="currentColor" opacity=".6">${esc(o.xlabel(cs[i]))}</text>`));
   out.push(`<text x="${padL + 4}" y="16" font-size="12" font-weight="700" fill="${col}">${long ? '▲ LONG: ждём роста' : '▼ SHORT: ждём снижения'}</text>`);
   const title = esc(o.title || 'График идеи');
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;max-width:${W}px;touch-action:pan-y;user-select:none" role="img" aria-label="${title}" xmlns="http://www.w3.org/2000/svg"><title>${title}</title>${out.join('')}</svg>`;
+  const geo = `data-lo="${lo}" data-hi="${hi}" data-padt="${padT}" data-ploth="${plotH}" data-w="${W}" data-h="${H}" data-xr="${xr}" data-entry="${o.entry}" data-stop="${o.stop}" data-tp="${o.tp}" data-dir="${long ? 'long' : 'short'}"`;
+  return `<svg viewBox="0 0 ${W} ${H}" ${geo} width="100%" style="display:block;max-width:${W}px;touch-action:pan-y;user-select:none" role="img" aria-label="${title}" xmlns="http://www.w3.org/2000/svg"><title>${title}</title>${out.join('')}</svg>`;
 }
+
