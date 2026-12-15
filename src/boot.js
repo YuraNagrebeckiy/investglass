@@ -73,3 +73,4 @@ import('./scanpersist.js').catch((e) => console.warn('scanpersist.js', e));
 import('./wakelock.js').catch((e) => console.warn('wakelock.js', e));
 import('./autotradeui.js').catch((e) => console.warn('autotradeui.js', e));
 import('./autologview.js').catch((e) => console.warn('autologview.js', e));
+import('./cryptotop.js').catch((e) => console.warn('cryptotop.js', e));
