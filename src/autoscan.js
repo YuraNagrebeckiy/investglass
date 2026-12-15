@@ -1,4 +1,6 @@
 // Автопросмотр горизонтов «Общего анализа»: отмеченные галочками горизонты пересматриваются раз в 30 минут, пока страница открыта.
+// Фоновый просмотр не стартует сам при открытии страницы: он включается только после того, как вы запустили просмотр или отметили горизонт в этой сессии,
+// и идёт только пока вкладка видна (иначе при каждом входе поднимался весь список активов).
 // При новом совпадении звучит сигнал «хорошая сделка» (если включён звук 🔔) и показывается уведомление; на кнопке «Общий анализ» стоит число актуальных сделок.
 import { universe, scanHorizon, makeLoader, loadQuality, manualOpen, feedResults, cachedFor } from './overview.js';
 import { notify } from './alerts.js';
@@ -6,7 +8,7 @@ import { HZ } from './engine/scan.js';
 import { HZS, EVERY_MS, loadWatch, loadHits, saveHits, keysOf, newKeys, badgeCount, dueNow, label } from './engine/watch.js';
 
 const $ = (id) => document.getElementById(id);
-let busy = false, lastTime = 0;
+let busy = false, lastTime = 0, armed = false;
 
 function paint() {
   const b = $('ogBtn'); if (!b) return;
@@ -37,7 +39,9 @@ async function run(list) {
     if (!assets.length) return;
     const load = makeLoader(), quality = await loadQuality();
     for (const hz of list) {
-      const res = await scanHorizon(assets, hz, { load, quality, isCancelled: () => false });
+      if (document.hidden) break;
+      const res = await scanHorizon(assets, hz, { load, quality, isCancelled: () => document.hidden });
+      if (document.hidden) break;
       feedResults(hz, res);
       record(hz, res.results, false);
       paint();
@@ -45,20 +49,24 @@ async function run(list) {
   } catch { /* связь недоступна: повторим в следующий срок */ } finally { busy = false; paint(); }
 }
 
-function tick() { const w = loadWatch(localStorage); run(dueNow(w, loadHits(localStorage), Date.now(), EVERY_MS)); }
+function tick() {
+  if (!armed || document.hidden) return;
+  const w = loadWatch(localStorage); run(dueNow(w, loadHits(localStorage), Date.now(), EVERY_MS));
+}
 
 if (typeof document !== 'undefined') {
   // Ручной просмотр обновляет совпадения по отмеченным горизонтам без звука: вы и так смотрите на результат.
-  window.addEventListener('ig-og-results', (e) => { const w = loadWatch(localStorage), by = e.detail.by; for (const hz of HZS) if (w[hz] && by[hz]) record(hz, by[hz].results, true); paint(); });
+  window.addEventListener('ig-og-results', (e) => { armed = true; const w = loadWatch(localStorage), by = e.detail.by; for (const hz of HZS) if (w[hz] && by[hz]) record(hz, by[hz].results, true); paint(); });
   window.addEventListener('ig-watch', (e) => {
     const { key, on } = e.detail;
     if (!on) { const h = loadHits(localStorage); delete h[key]; saveHits(localStorage, h); paint(); return; }
+    armed = true;
     const c = cachedFor(key);
     if (c && Date.now() - c.at < EVERY_MS) { record(key, c.results, true, c.at); paint(); return; }
     run([key]);
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
-  setInterval(tick, 60000); setTimeout(tick, 15000);
+  setInterval(tick, 60000);
   new MutationObserver(() => { if ($('ogBtn') && !$('ogBadge')) paint(); }).observe(document.body, { childList: true, subtree: true });
   paint();
 }
