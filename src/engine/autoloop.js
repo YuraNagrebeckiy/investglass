@@ -1,0 +1,76 @@
+// Цикл автоторговли: один проход по счетам и кандидатам. Всё внешнее (хранилища, анализ, цены, свечи) передаётся снаружи, поэтому логика проверяется тестами без браузера.
+// За проход: (1) открытые позиции прокручиваются по свечам и закрываются по стопу или тейку, (2) каждый кандидат пересчитывается ядром, проходит правила
+// «идеального входа» (entrygate.js) и лимиты суммы (autotrade.js), после чего позиция открывается виртуально. Деньги не настоящие.
+import { entryGate, buildDecision } from './entrygate.js';
+import { openWithLimits } from './autotrade.js';
+import { settle } from './simulator.js';
+
+const SILENT = new Set(['no_signal', 'duplicate', 'already_open']);
+
+// ctx: { now, accounts: { crypto: { store, enabled, cfg }, moex: {...} }, candidates: [{ market, id, name, hz }], analyze(c), priceOf(c, analysis), loadTrack(position, cls), classOf(market), memo, maxCandidates, maxNew }
+// cfg: { riskPct, minNotional, maxNotional, maxOpen, feeRate, allowLong, allowShort, strongOnly, minStrength, maxChaseAtr, maxAgeMs }
+export async function runCycle(ctx) {
+  const now = Number.isFinite(ctx.now) ? ctx.now : Date.now(), memo = ctx.memo || new Map(), out = { checked: 0, opened: [], skipped: [], events: [], errors: [] };
+  const classOf = ctx.classOf || ((m) => (m === 'crypto' ? 'crypto' : 'moex'));
+  for (const [cls, a] of Object.entries(ctx.accounts || {})) {
+    if (!a || !a.store) continue;
+    try {
+      if (!(await a.store.getAccount())) continue;
+      const t = await a.store.tick((p) => ctx.loadTrack(p, cls), { now });
+      for (const e of t.events) if (e.type !== 'no_data') out.events.push({ cls, ...e });
+    } catch (e) { out.errors.push(`${cls}: ${e.message}`); }
+  }
+  const maxNew = ctx.maxNew > 0 ? ctx.maxNew : 5;
+  const logSkip = async (a, c, reason, text) => {
+    out.skipped.push({ market: c.market, id: c.id, hz: c.hz, reason, text });
+    if (SILENT.has(reason)) return;
+    const k = `${c.market}:${c.id}:${c.hz}`;
+    if (memo.get(k) === reason) return;
+    memo.set(k, reason);
+    await a.store.logDecision({ key: k, kind: 'skip:' + reason, at: now, market: c.market, id: c.id, hz: c.hz, text });
+  };
+  for (const c of (ctx.candidates || []).slice(0, ctx.maxCandidates > 0 ? ctx.maxCandidates : 60)) {
+    if (out.opened.length >= maxNew) break;
+    const a = (ctx.accounts || {})[classOf(c.market)];
+    if (!a || !a.enabled || !a.store) continue;
+    out.checked += 1;
+    try {
+      const cfg = a.cfg || {};
+      const acct = await a.store.getAccount();
+      if (!acct) continue;
+      const open = (await a.store.listPositions()).filter((p) => p.status !== 'closed');
+      if (cfg.maxOpen > 0 && open.length >= cfg.maxOpen) { out.skipped.push({ market: c.market, id: c.id, hz: c.hz, reason: 'max_open' }); continue; }
+      const an = await ctx.analyze(c);
+      const price = await ctx.priceOf(c, an);
+      const g = entryGate(an, price, { ...cfg, now });
+      if (!g.ok) { await logSkip(a, c, g.reason, g.text); continue; }
+      const { decision, candles } = buildDecision(an, { name: c.name, price, nowSec: Math.floor(now / 1000), fee: cfg.feeRate });
+      const r = openWithLimits(acct, open, decision, candles, { riskPct: cfg.riskPct, allowShort: cfg.allowShort !== false, minNotional: cfg.minNotional, maxNotional: cfg.maxNotional });
+      if (!r.ok) { await logSkip(a, c, r.reason, r.text); continue; }
+      await a.store.commitOpen({ account: r.account, position: r.position, decision: { key: decision.key, market: c.market, id: c.id, hz: c.hz, dir: decision.dir, verdict: an.verdict, strength: an.strength, price } });
+      out.opened.push({ key: decision.key, market: c.market, id: c.id, dir: decision.dir, qty: r.position.qty, entry: r.position.entry });
+      memo.delete(`${c.market}:${c.id}:${c.hz}`);
+    } catch (e) { out.errors.push(`${c.market}:${c.id}: ${e.message}`); }
+  }
+  return out;
+}
+
+// Выключение с закрытием: все открытые позиции закрываются по текущей цене (с проскальзыванием против сделки), деньги возвращаются на счёт.
+export async function closeAll(store, priceOf, now = Date.now()) {
+  const res = { closed: [], failed: [] };
+  let account = await store.getAccount();
+  if (!account) return res;
+  for (const p of (await store.listPositions()).filter((x) => x.status !== 'closed')) {
+    try {
+      const px = await priceOf(p);
+      if (!(px > 0)) throw new Error('нет цены');
+      const d = p.dir === 'short' ? -1 : 1, slip = (p.assumptions && p.assumptions.slip) || 0, exit = px * (1 - d * slip);
+      const gross = d * (exit - p.entry) * p.qty, feeOut = p.qty * exit * p.feeRate, net = gross - p.feeIn - feeOut;
+      const pos = { ...p, status: 'closed', exit, exitT: Math.floor(now / 1000), exitReason: 'manual_close', gross, feeOut, net, pnlR: p.riskAmount > 0 ? net / p.riskAmount : null };
+      account = settle(account, pos);
+      await store.commitClose({ account, position: pos });
+      res.closed.push(pos);
+    } catch (e) { res.failed.push({ id: p.id, error: e.message }); }
+  }
+  return res;
+}
