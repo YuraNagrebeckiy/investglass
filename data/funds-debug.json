@@ -1,10 +1,10 @@
 {
- "updated": "2026-12-14T14:07:19.177Z",
+ "updated": "2026-12-15T12:19:29.829Z",
  "steps": [
   {
    "name": "TQBR classification",
    "status": 200,
-   "rows": 511,
+   "rows": 514,
    "groups": {
     "INSTRID=EQIN|SECTYPE=1|LEVEL=2": {
      "count": 30,
@@ -40,7 +40,7 @@
      ]
     },
     "INSTRID=IFTF|SECTYPE=J|LEVEL=1": {
-     "count": 120,
+     "count": 122,
      "sample": [
       "AIIQ AIIQ ETF",
       "AKAI AKAI ETF",
@@ -112,7 +112,7 @@
      ]
     },
     "INSTRID=IFA1|SECTYPE=A|LEVEL=3": {
-     "count": 39,
+     "count": 40,
      "sample": [
       "RU000A0JUR61 ПИФ КОНСЕР",
       "RU000A0ZZCD8 ИПИФМирИнв",
