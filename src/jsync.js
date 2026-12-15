@@ -1,6 +1,6 @@
 // Подключает связь журнала со счётом: каждые 2 секунды проверяет записи журнала и проводит покупки и закрытия через общее хранилище.
-// Каждые 30 секунд проверяет открытые сделки по свечам и сам закрывает сработавшие по тейку или стопу (работает и за время, пока страница была закрыта).
-// Результат (плюс или минус и сумма) показывается окном поверх всего экрана. Здесь же обновляются цены открытых позиций для «Кабинета».
+// Каждые 60 секунд (пока вкладка видна) проверяет открытые сделки по свечам и сам закрывает сработавшие по тейку или стопу (работает и за время, пока страница была закрыта).
+// При возвращении на вкладку проверка запускается сразу. Результат (плюс или минус и сумма) показывается окном поверх всего экрана. Здесь же обновляются цены открытых позиций для «Кабинета».
 import * as journal from './journal.js';
 import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
@@ -63,10 +63,11 @@ function tick() {
 
 let closing = false;
 async function autoClose() {
-  if (!store || closing) return;
+  if (!store || closing || document.hidden) return;
   closing = true;
   try {
     for (const r of journal.all().filter((x) => x.status === 'open' && x.ledger && x.ledger.opened)) {
+      if (document.hidden) break;
       try {
         const age = (Date.now() - Date.parse(r.ts)) / 864e5, tf = age <= 10 ? '1h' : '1d';
         const cs = await (r.market === 'crypto' ? okx : moex).candles(r.symbol, tf);
@@ -86,12 +87,13 @@ async function autoClose() {
 
 let pricing = false;
 async function refreshPrices() {
-  if (!store || pricing) return;
+  if (!store || pricing || document.hidden) return;
   pricing = true;
   try {
     const open = [];
     for (const b of store.read().brokers) for (const p of Object.values(b.positions || {})) open.push(p);
     for (const p of open) {
+      if (document.hidden) break;
       try {
         const cs = await (p.market === 'crypto' ? okx : moex).candles(p.symbol, '1h');
         if (cs && cs.length) tradePrices[p.symbol] = cs[cs.length - 1].c;
@@ -103,7 +105,8 @@ async function refreshPrices() {
 
 if (typeof window !== 'undefined') {
   setInterval(tick, 2000); setTimeout(tick, 1200);
-  setInterval(autoClose, 30000); setTimeout(autoClose, 5000);
-  setInterval(refreshPrices, 30000); setTimeout(refreshPrices, 3000);
+  setInterval(autoClose, 60000); setTimeout(autoClose, 5000);
+  setInterval(refreshPrices, 60000); setTimeout(refreshPrices, 3000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { autoClose(); refreshPrices(); } });
   window.addEventListener('ig-journal', tick);
 }
