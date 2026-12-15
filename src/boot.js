@@ -69,3 +69,4 @@ sourceNote();
 import('./indlessons.js').catch((e) => console.warn('indlessons.js', e));
 import('./assetpro.js').catch((e) => console.warn('assetpro.js', e));
 import('./horizonview.js').catch((e) => console.warn('horizonview.js', e));
+import('./scanpersist.js').catch((e) => console.warn('scanpersist.js', e));
