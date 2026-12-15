@@ -93,7 +93,7 @@ export function hzHtml(a, st = { hz: 'mid', ex: null }) {
    <ul>${(r.reasons || []).map((x) => `<li>${esc(x)}</li>`).join('')}${(r.quality.reasons || []).filter((x) => !(r.reasons || []).join(' ').includes(x)).map((x) => `<li class="hint">Данные: ${esc(x)}</li>`).join('')}</ul>
    ${tfRows ? `<div class="scroll"><table style="font-size:12px"><tr><th>Таймфрейм</th><th>Роль</th><th>Свечей</th><th>EMA, MACD, RSI</th></tr>${tfRows}</table></div>` : ''}
   </details>
-  <p class="hint">Рассчитано ${esc(new Date(a.at).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }))}, ядро ${esc(r.core || '')}. Сила сигнала это согласие индикаторов, а не вероятность прибыли. ${fl.length ? esc(fl.join('; ')) + '. ' : ''}${errs.length ? 'Не загрузилось: ' + esc(errs.join('; ')) + '. ' : ''}Список активов, светофор и технический блок ниже пока считаются прежним способом и могут отличаться от этого результата. <button type="button" class="mini" data-refresh="1">Обновить</button></p></div>`;
+  <p class="hint">Рассчитано ${esc(new Date(a.at).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }))}, ядро ${esc(r.core || '')}. Сила сигнала это согласие индикаторов, а не вероятность прибыли. ${fl.length ? esc(fl.join('; ')) + '. ' : ''}${errs.length ? 'Не загрузилось: ' + esc(errs.join('; ')) + '. ' : ''}Технический блок карточки «Общего анализа» пока считается прежним способом и может отличаться от этого результата. <button type="button" class="mini" data-refresh="1">Обновить</button></p></div>`;
 }
 
 // ---------- Подключение к странице ----------

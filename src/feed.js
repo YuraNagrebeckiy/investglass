@@ -2,12 +2,19 @@
 // Окно актива, карточка «Общего анализа» и автоторговля получают результат отсюда, поэтому показатели для одного актива, горизонта и момента расчёта совпадают.
 // Свечи в память кладутся с временем загрузки; повторный запрос в пределах ttl берёт их из памяти, а не из сети.
 import { analyzeAll } from './engine/analyzer.js';
-import { groupOf } from './engine/horizons.js';
+import { groupOf, horizonSpec } from './engine/horizons.js';
 import * as cache from './engine/resultcache.js';
 
 const ISS = 'https://iss.moex.com/iss';
 // Какие таймфреймы нужны ядру. 4h Мосбиржи строится из 1h, поэтому отдельно не загружается.
 export const TFS = { crypto: ['15m', '1h', '4h', '1d', '1w', '1M'], moex: ['10m', '1h', '1d', '1w', '1M'] };
+
+// Какие свечи нужно загрузить для одного горизонта: производный таймфрейм (4h Мосбиржи) заменяется источником (1h).
+export function loadTfs(cls, hz) {
+  if (groupOf(cls) === 'bond') return [];
+  const spec = horizonSpec(cls, hz);
+  return [...new Set(spec.tfs.map((tf) => spec.derived[tf] || tf))];
+}
 
 export function classFrom(market, kind) {
   const m = String(market || '').toLowerCase();
@@ -35,6 +42,7 @@ async function deepHourly(cls, id, getJson) {
   const base = cls === 'metal' ? 'currency/markets/selt/boards/CETS' : 'stock/markets/shares/boards/TQBR';
   const from = new Date(Date.now() - 130 * 864e5).toISOString().slice(0, 10);
   return paged(async (start) => {
+    if (start) await new Promise((r) => setTimeout(r, 120));
     const js = await getJson(`${ISS}/engines/${base}/securities/${encodeURIComponent(id)}/candles.json?iss.meta=off&interval=60&from=${from}&start=${start}`, { validate: (j) => j && typeof j === 'object' });
     const t = js.candles; if (!t) return [];
     return t.data.map((r) => { const o = Object.fromEntries(t.columns.map((c, i) => [c, r[i]])); return { t: msk(o.begin), o: o.open, h: o.high, l: o.low, c: o.close, v: o.volume }; });
@@ -69,9 +77,10 @@ async function defaultFlags() {
 
 export function createFeed({ load = defaultLoad, now = () => Date.now(), ttl = 90000, fee = defaultFee, flags = defaultFlags } = {}) {
   const mem = new Map();
-  const candles = (cls, id, tf) => {
+  const candles = (cls, id, tf, { fresh = false } = {}) => {
     const k = `${cls}:${id}:${tf}`, hit = mem.get(k);
-    if (hit && now() - hit.at < ttl) return hit.p;
+    if (!fresh && hit && now() - hit.at < ttl) return hit.p;
+    if (mem.size > 1500) for (const [key, v] of mem) if (now() - v.at >= ttl) mem.delete(key);
     const p = Promise.resolve().then(() => load(cls, id, tf));
     mem.set(k, { at: now(), p });
     p.catch(() => { if (mem.get(k) && mem.get(k).p === p) mem.delete(k); });
@@ -91,7 +100,7 @@ export function createFeed({ load = defaultLoad, now = () => Date.now(), ttl = 9
     for (const hz of ['short', 'mid', 'long']) cache.put(results[hz]);
     return { cls, id, name: name || id, at: t, results, conflicts: results.conflicts, loaded, errors, flags: await flags() };
   }
-  return { candles, analyze, clear: () => mem.clear() };
+  return { candles, analyze, feeFor: (cls) => fee(cls), clear: () => mem.clear() };
 }
 
 export const feed = createFeed();
