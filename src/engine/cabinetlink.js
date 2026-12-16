@@ -82,3 +82,21 @@ export function thawFunds(cab, cls, finalCash, now = Date.now) {
   if (r.error && !r.duplicate && !r.missing) return { ok: false, text: r.error };
   return { ok: true };
 }
+
+// Изменение замороженной суммы на ходу: delta > 0 замораживает ещё, delta < 0 возвращает часть. Операция атомарная: резерв закрывается без результата и открывается заново на новую сумму;
+// если денег не хватает или новая сумма не больше нуля, кабинет остаётся без изменений.
+export function resizeFreeze(cab, cls, delta, now = Date.now) {
+  if (!Number.isFinite(delta)) return { ok: false, text: 'Некорректная сумма.' };
+  if (Math.abs(delta) < 1e-9) return { ok: true };
+  const r = cab.run((s) => {
+    const f = frozenOf(s, cls);
+    if (!f) return { error: 'Резерва нет.' };
+    const margin = f.margin + delta;
+    if (!(margin > 0)) return { error: 'Выделенная сумма должна быть больше нуля.' };
+    const a = closeTrade(s, f.key, { id: freezeId(cls), credit: f.margin, net: 0, exitPrice: f.margin, ts: now() });
+    if (a.error) return a;
+    return openTrade(a.state, f.key, { id: freezeId(cls), symbol: 'Автоторговля (резерв)', market: cls === 'crypto' ? 'crypto' : 'stock', dir: 'long', margin, fee: 0, qty: 1, price: margin, lev: 1, ts: now() });
+  }, { opId: 'autoresize-' + cls + '-' + now() + '-' + Math.random().toString(36).slice(2, 8), now: now() });
+  if (r.error && !r.duplicate) return { ok: false, text: r.error };
+  return { ok: true };
+}

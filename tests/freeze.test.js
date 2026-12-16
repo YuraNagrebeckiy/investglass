@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newState, addBroker } from '../src/engine/ledger.js';
 import { addCryptoBroker } from '../src/engine/tradeops.js';
-import { freezeFunds, thawFunds, frozenOf } from '../src/engine/cabinetlink.js';
+import { freezeFunds, thawFunds, frozenOf, resizeFreeze } from '../src/engine/cabinetlink.js';
 
 function cabinet() {
   let st = newState();
@@ -38,4 +38,26 @@ test('Мосбиржа: убыток уменьшает возврат, приб
   assert.ok(freezeFunds(cab, 'moex', 'sber', 10000).ok);
   assert.ok(thawFunds(cab, 'moex', 9000).ok);
   assert.equal(cab.read().brokers[1].cash.RUB, 101000);
+});
+
+test('изменение резерва на ходу: больше, меньше, не хватает денег', () => {
+  const cab = cabinet();
+  assert.ok(freezeFunds(cab, 'crypto', '', 600).ok);
+  assert.ok(resizeFreeze(cab, 'crypto', 200).ok);
+  assert.equal(cab.read().brokers[0].cash.USD, 200); assert.equal(frozenOf(cab.read(), 'crypto').margin, 800);
+  assert.ok(resizeFreeze(cab, 'crypto', -300).ok);
+  assert.ok(Math.abs(cab.read().brokers[0].cash.USD - 500) < 1e-6); assert.equal(frozenOf(cab.read(), 'crypto').margin, 500);
+  const bad = resizeFreeze(cab, 'crypto', 9999);
+  assert.equal(bad.ok, false); assert.match(bad.text, /Не хватает/);
+  assert.equal(frozenOf(cab.read(), 'crypto').margin, 500); assert.ok(Math.abs(cab.read().brokers[0].cash.USD - 500) < 1e-6);
+  assert.equal(resizeFreeze(cab, 'crypto', -500).ok, false);
+  assert.ok(thawFunds(cab, 'crypto', 520).ok);
+  assert.ok(Math.abs(cab.read().brokers[0].cash.USD - 1020) < 1e-6);
+});
+test('изменение резерва Мосбиржи не создаёт налоговую базу', () => {
+  const cab = cabinet();
+  assert.ok(freezeFunds(cab, 'moex', 'sber', 40000).ok);
+  assert.ok(resizeFreeze(cab, 'moex', 10000).ok);
+  const b = cab.read().brokers[1];
+  assert.equal(b.cash.RUB, 50000); assert.equal(b.realizedYtd, 0); assert.equal(frozenOf(cab.read(), 'moex').margin, 50000);
 });
