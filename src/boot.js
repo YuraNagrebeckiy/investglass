@@ -1,31 +1,9 @@
 // Подключает проверку связи, кнопки «Фонды MOEX» и «Металлы» в разделе анализа, карточку актива, точку входа на графике и пометку об источнике данных.
+// Дополнительные модули грузятся по очереди с паузами (не все сразу), чтобы телефон не перегружался при открытии страницы.
+// Облегчённый режим: адрес с ?safe=1 или автоматически, если страница перезапускалась 3 раза за 5 минут (lifelog.js): грузится только основное. Отключить модули вручную: ?off=autopanel,netcheck
 import './alertfix.js';
-import './closeform.js';
-import './stopmove.js';
 import './overview.js';
-import './autoscan.js';
-import './cabinet.js';
-import './fxtrade.js';
-import './jsync.js';
-import './bonds2.js';
-import './equity.js';
-import './buy.js';
-import './tradeplan.js';
-import './tickernews.js';
-import './reportalert.js';
-import './cardcharts.js';
-import './chartlegend.js';
-import './assetcard.js';
-import './entrymark.js';
-import './netcheck.js';
-import './desc.js';
-import './profilepanel.js';
-import './journalreport.js';
-import './planlevels.js';
-import './entryplan.js';
-import './ideadrag.js';
-import './exitsnap.js';
-import './levelsrep.js';
+import { loopGuard, startCount } from './lifelog.js';
 import { setMode, usedSnapshot } from './data/moex.js';
 import * as okx from './data/okx.js';
 
@@ -65,11 +43,31 @@ function sourceNote() {
 
 modeButtons();
 sourceNote();
-// Новые модули подключаются отдельно: если какой-то из них не загрузится, остальное приложение продолжит работать.
-import('./indlessons.js').catch((e) => console.warn('indlessons.js', e));
-import('./assetpro.js').catch((e) => console.warn('assetpro.js', e));
-import('./horizonview.js').catch((e) => console.warn('horizonview.js', e));
-import('./scanpersist.js').catch((e) => console.warn('scanpersist.js', e));
-import('./wakelock.js').catch((e) => console.warn('wakelock.js', e));
-import('./autopanel.js').catch((e) => console.warn('autopanel.js', e));
-import('./cryptotop.js').catch((e) => console.warn('cryptotop.js', e));
+
+const q = new URLSearchParams(location.search);
+const OFF = new Set((q.get('off') || '').split(',').filter(Boolean));
+const SAFE = q.has('safe') || loopGuard;
+// Порядок загрузки: сначала то, что нужно сразу, потом остальное. В облегчённом режиме дополнительные модули не грузятся.
+const MODULES = ['closeform', 'stopmove', 'scanpersist', 'autoscan', 'cabinet', 'fxtrade', 'jsync', 'wakelock', 'cryptotop', 'netcheck', 'bonds2', 'equity', 'buy', 'tradeplan', 'tickernews', 'reportalert',
+  'cardcharts', 'chartlegend', 'assetcard', 'entrymark', 'desc', 'profilepanel', 'journalreport', 'planlevels', 'entryplan', 'ideadrag', 'exitsnap', 'levelsrep',
+  'indlessons', 'assetpro', 'horizonview', 'autopanel'];
+const idle = () => new Promise((r) => (window.requestIdleCallback ? window.requestIdleCallback(() => r(), { timeout: 400 }) : setTimeout(r, 40)));
+
+function safeBanner() {
+  const main = document.querySelector('main');
+  if (!main || $('safeBanner')) return;
+  const d = document.createElement('div');
+  d.id = 'safeBanner'; d.className = 'note';
+  d.innerHTML = `<p><b>Облегчённый режим.</b> ${loopGuard ? `Страница перезапускалась ${startCount} раз за последние 5 минут, поэтому дополнительные модули и автоторговля не загружены, чтобы приложение открылось.` : 'Дополнительные модули не загружены (адрес с ?safe=1).'} Основные вкладки и «Общий анализ» работают.</p><div class="row"><button class="btn sm" id="sfAll">Загрузить всё</button></div>`;
+  main.prepend(d);
+  $('sfAll').onclick = () => { try { localStorage.removeItem('ig_starts'); } catch { /* нет доступа */ } location.replace(location.pathname); };
+}
+
+(async () => {
+  if (SAFE) { safeBanner(); return; }
+  for (const name of MODULES) {
+    if (OFF.has(name)) continue;
+    try { await import(`./${name}.js`); } catch (e) { console.warn(name + '.js', e); }
+    await idle();
+  }
+})();
