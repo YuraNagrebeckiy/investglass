@@ -21,7 +21,10 @@ css.textContent = `#cabJ .cj-bar{display:flex;flex-wrap:wrap;gap:6px;align-items
 .cj-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px;margin:8px 0}.cj-card{border:1px solid var(--field-b,#ddd);border-radius:14px;padding:10px;cursor:pointer;background:var(--kpi,#f4f1ea)}.cj-card:active{opacity:.8}
 .cj-h{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between}.cj-t{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}.cj-t small,.cj-w small{display:block;opacity:.7;font-size:11px}.cj-t b{display:block;font-size:13px}.cj-t span{font-size:12px}
 .cj-w{font-size:12px;margin-top:4px;line-height:1.35}.cj-w div{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.cj-c{height:320px;margin:10px 0;border-radius:16px;overflow:hidden;background:var(--kpi,#f4f1ea)}
-.cj-f{padding:8px 10px;border-radius:10px;margin:6px 0;font-size:13px;line-height:1.4;background:var(--kpi,#f4f1ea)}.cj-f.bad{border-left:4px solid var(--bad,#A94841)}.cj-f.warn{border-left:4px solid var(--warn,#8E6420)}.cj-f.ok{border-left:4px solid var(--ok,#3F7052)}.cj-f.info{border-left:4px solid var(--info,#4A6B88)}.cj-full{font-size:13px;line-height:1.45}.cj-link{font-weight:700;text-decoration:underline;cursor:pointer;color:inherit}.cj-x>td{padding:0!important;background:var(--kpi,#f4f1ea);white-space:normal}.cj-in{padding:8px;position:sticky;left:0;width:min(calc(100vw - 64px),900px);box-sizing:border-box}`;
+.cj-f{padding:8px 10px;border-radius:10px;margin:6px 0;font-size:13px;line-height:1.4;background:var(--kpi,#f4f1ea)}.cj-f.bad{border-left:4px solid var(--bad,#A94841)}.cj-f.warn{border-left:4px solid var(--warn,#8E6420)}.cj-f.ok{border-left:4px solid var(--ok,#3F7052)}.cj-f.info{border-left:4px solid var(--info,#4A6B88)}.cj-full{font-size:13px;line-height:1.45}.cj-link{font-weight:700;text-decoration:underline;cursor:pointer;color:inherit;white-space:nowrap}tr.cj-on td{background:var(--kpi,#f4f1ea)}.cj-tab{font-size:13px}.cj-tab td,.cj-tab th{padding:6px 8px;vertical-align:top}
+.cj-box{margin:10px 0;border:1px solid var(--field-b,#ddd);border-radius:16px;background:var(--bg,#fff);overflow:hidden}.cj-in{padding:10px}.cj-d .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}.cj-d h3{margin:12px 0 6px}
+@media(min-width:900px){.cj-wide .cj-d{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:18px;align-items:start}}
+@media(max-width:760px){.cj-m{display:none}.cj-c{height:260px}.cj-in{padding:8px}}`;
 document.head.appendChild(css);
 
 async function gather() {
@@ -99,14 +102,14 @@ function paint(chart, series, r, cs) {
 }
 
 function findings(a) { return a.findings.map((f) => `<div class="cj-f ${f.kind}">${{ bad: '⛔', warn: '⚠️', ok: '✅', info: 'ℹ️' }[f.kind]} ${esc(f.text)}</div>`).join('') || '<p class="hint">Замечаний нет.</p>'; }
-function nowBlock(r, a) {
+function nowBlock(r, a, res) {
   const c = a.current;
   if (!c) return '<p class="hint">Текущая цена не загрузилась: сравнение недоступно.</p>';
   const col = (x) => (x > 0 ? 'good' : x < 0 ? 'bad' : '');
   const k = (t, v, cls = '') => `<div class="k"><small>${t}</small><b class="${cls}">${v}</b></div>`;
   const rows = [k('Цена сейчас', px(c.price)), k('От входа ' + (r.dir === 'short' ? '(Short)' : '(Long)'), sg(c.sincePct) + ' %', col(c.sincePct))];
   if (r.status === 'closed') { rows.push(k('После выхода', c.afterExitPct != null ? sg(c.afterExitPct) + ' %' : '—', col(c.afterExitPct))); if (c.holdGross != null) rows.push(k('Если бы держали до сих пор', money(c.holdGross, r.cur) + ' без комиссий', col(c.holdGross))); }
-  else { if (c.floatR != null) rows.push(k('Сейчас в R', sg(c.floatR) + ' R', col(c.floatR))); if (c.floatGross != null) rows.push(k('Плавающий результат', money(c.floatGross, r.cur) + ' без комиссий', col(c.floatGross))); if (c.toStopPct != null) rows.push(k('До стопа', nf(c.toStopPct) + ' %', c.toStopPct < 0 ? 'bad' : '')); if (c.toTpPct != null) rows.push(k('До тейка', nf(c.toTpPct) + ' %', c.toTpPct < 0 ? 'good' : '')); }
+  else { if (res) rows.push(k('Результат сейчас, с комиссиями', money(res.net, r.cur) + (res.pctInvested != null ? ' (' + sg(res.pctInvested) + ' % от вложенного)' : ''), col(res.net))); if (c.floatR != null) rows.push(k('Сейчас в R', sg(c.floatR) + ' R', col(c.floatR))); if (c.floatGross != null) rows.push(k('До комиссий', money(c.floatGross, r.cur), col(c.floatGross))); if (c.toStopPct != null) rows.push(k('До стопа', nf(c.toStopPct) + ' %', c.toStopPct < 0 ? 'bad' : '')); if (c.toTpPct != null) rows.push(k('До тейка', nf(c.toTpPct) + ' %', c.toTpPct < 0 ? 'good' : '')); }
   return `<div class="kpis">${rows.join('')}</div>`;
 }
 const views = new Map(), cache = new Map(), expanded = new Set();
@@ -125,13 +128,15 @@ async function mountDeal(r, root, onClose, closeLabel) {
   root.__tok = token;
   const q = (s) => root.querySelector(s), alive = () => root.isConnected && root.__tok === token;
   const open = r.status === 'open', kk = (t, v, sub = '') => `<div class="k"><small>${t}</small><b>${v}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
+  const led = (r.raw && r.raw.ledger) || {}, feeTxt = open ? (led.fee != null ? nf(led.fee) + ' ' + r.cur : '—') : (r.fees != null ? nf(r.fees) + ' ' + r.cur : '—');
   root.innerHTML = `<div class="sh-head"><div><h2>${esc(r.symbol)} <small>${r.dir === 'short' ? 'Short' : 'Long'}${r.src === 'auto' ? ' · автоторговля' : ''}</small></h2><span class="hint">${open ? 'Открытая сделка' : 'Закрытая сделка'}</span></div><button class="mini cjX">${closeLabel}</button></div>
+  <div class="cj-d"><div class="cj-lf">
   <div class="kpis">${kk('Вход', esc(fmtTs(r.entryTs)), 'цена ' + px(r.entry))}${kk('Выход', open ? 'ещё в сделке' : esc(fmtTs(r.exitTs)), open ? '' : 'цена ' + px(r.exit))}${kk('Результат', open ? '—' : esc(money(r.net, r.cur)), r.pnlR != null ? sg(r.pnlR) + ' R' : '')}${kk('Время в сделке', esc(holdText(r.entryTs, open ? Date.now() : r.exitTs)))}</div>
-  <div class="kpis">${kk('Стоп (начальный)', px(r.stop0 ?? r.stop))}${kk('Тейк (начальный)', px(r.tp0 ?? r.tp))}${kk('Объём', px(r.qty))}${kk('Комиссии', r.fees != null ? nf(r.fees) + ' ' + r.cur : '—')}</div>
-  <div class="cj-c cjChart"></div><p class="hint cjTf">Загружаю график…</p>
-  <h3>Причина входа</h3><p class="cj-full">${esc(r.entryWhy)}</p>${open ? '' : `<h3>Причина выхода</h3><p class="cj-full">${esc(r.exitWhy)}</p>`}
+  <div class="kpis">${kk('Стоп (начальный)', px(r.stop0 ?? r.stop))}${kk('Тейк (начальный)', px(r.tp0 ?? r.tp))}${kk('Объём', px(r.qty))}${led.margin != null ? kk('Маржа', nf(led.margin) + ' ' + r.cur) : ''}${kk(open ? 'Комиссия входа' : 'Комиссии', feeTxt)}</div>
+  <div class="cj-c cjChart"></div><p class="hint cjTf">Загружаю график…</p></div>
+  <div class="cj-rt"><h3>Причина входа</h3><p class="cj-full">${esc(r.entryWhy)}</p>${open ? '' : `<h3>Причина выхода</h3><p class="cj-full">${esc(r.exitWhy)}</p>`}
   <h3>Сравнение с текущим состоянием актива</h3><div class="cjNow"><p class="hint">Загружаю цену…</p></div>
-  <h3>Разбор ошибок</h3><div class="cjRev"><p class="hint">Считаю…</p></div>
+  <h3>Разбор ошибок</h3><div class="cjRev"><p class="hint">Считаю…</p></div></div></div>
   ${r.src === 'journal' ? '<div class="row"><button class="btn sm ghost cjEdit">Заметка и правка в журнале</button></div>' : ''}
   <div class="note">Разбор строится по свечам и записи сделки, это учебная оценка задним числом, а не рекомендация. Сделки виртуальные.</div>`;
   q('.cjX').onclick = onClose;
@@ -140,12 +145,13 @@ async function mountDeal(r, root, onClose, closeLabel) {
     const { cs, tf } = await candlesCached(r);
     if (!alive()) return;
     const a = analyze(r, cs, Date.now());
-    q('.cjNow').innerHTML = nowBlock(r, a); q('.cjRev').innerHTML = findings(a);
+    let res = null; try { res = open && r.src === 'journal' && a.current ? journal.resultOf(r.raw, a.current.price, Date.now()) : null; } catch { /* нет данных для расчёта */ }
+    q('.cjNow').innerHTML = nowBlock(r, a, res); q('.cjRev').innerHTML = findings(a);
     await ensureLib();
     if (!alive()) return;
     const el = q('.cjChart'), LW = window.LightweightCharts;
     el.innerHTML = '';
-    const chart = LW.createChart(el, { height: 320, layout: { background: { color: 'transparent' }, textColor: cssv('--txt') }, grid: { vertLines: { color: cssv('--grid') }, horzLines: { color: cssv('--grid') } }, timeScale: { timeVisible: true }, rightPriceScale: { borderColor: cssv('--grid') } });
+    const chart = LW.createChart(el, { height: el.clientHeight || 300, layout: { background: { color: 'transparent' }, textColor: cssv('--txt') }, grid: { vertLines: { color: cssv('--grid') }, horzLines: { color: cssv('--grid') } }, timeScale: { timeVisible: true }, rightPriceScale: { borderColor: cssv('--grid') } });
     const series = chart.addCandlestickSeries({ upColor: '#3F7052', downColor: '#A94841', borderVisible: false, wickUpColor: '#3F7052', wickDownColor: '#A94841' });
     series.setData(cs.map((c) => ({ time: c.t, open: c.o, high: c.h, low: c.l, close: c.c })));
     const m = paint(chart, series, r, cs);
@@ -175,17 +181,24 @@ function openDeal(id) {
 
 // В таблице «Открытые сделки» кабинета: колонка с датой и временем входа, название раскрывает всю информацию под строкой.
 const numOf = (s) => parseFloat(String(s).replace(/[\s\u00a0\u202f]/g, '').replace(',', '.'));
+const boxFor = (wrap, id) => [...wrap.parentNode.children].find((x) => x.classList && x.classList.contains('cj-box') && x.dataset.for === id);
+const setArrow = (tr, on) => { const a = tr.querySelector('.cj-link'); if (a) a.textContent = a.dataset.sym + (on ? ' ▴' : ' ▾'); };
 function toggleRow(tr, force) {
-  const id = tr.dataset.deal, nxt = tr.nextElementSibling, isOpen = !!(nxt && nxt.classList.contains('cj-x'));
-  if (isOpen && force !== true) { dropView(nxt.querySelector('.cj-in')); nxt.remove(); expanded.delete(id); return; }
-  if (isOpen) return;
+  const id = tr.dataset.deal, wrap = tr.closest('.scroll') || tr.closest('table'), cur = boxFor(wrap, id);
+  if (cur && force !== true) { dropView(cur.querySelector('.cj-in')); cur.remove(); tr.classList.remove('cj-on'); setArrow(tr, false); expanded.delete(id); return; }
+  if (cur) return;
   const r = items.find((x) => x.id === id);
   if (!r) return;
-  const x = document.createElement('tr');
-  x.className = 'cj-x'; x.innerHTML = `<td colspan="${tr.dataset.cols}"><div class="cj-in"></div></td>`;
-  tr.after(x); expanded.add(id);
-  mountDeal(r, x.querySelector('.cj-in'), () => toggleRow(tr, false), 'Свернуть');
+  const box = document.createElement('div');
+  box.className = 'cj-box cj-wide'; box.dataset.for = id; box.innerHTML = '<div class="cj-in"></div>';
+  let at = wrap;
+  while (at.nextElementSibling && at.nextElementSibling.classList.contains('cj-box')) at = at.nextElementSibling;
+  at.insertAdjacentElement('afterend', box);
+  tr.classList.add('cj-on'); setArrow(tr, true); expanded.add(id);
+  mountDeal(r, box.firstElementChild, () => toggleRow(tr, false), 'Свернуть');
+  if (force !== true) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
+const HIDE_ON_PHONE = new Set(['Маржа', 'Стоит, ₽', 'Результат, ₽']);
 function decorate() {
   const sec = $('cabinet');
   if (!sec || !items.length) return;
@@ -193,18 +206,20 @@ function decorate() {
     if (!/^Открытые сделки/.test(h.textContent.trim())) return;
     const t = h.nextElementSibling && h.nextElementSibling.querySelector('table');
     if (!t || t.dataset.cj) return;
-    t.dataset.cj = '1';
-    const rows = [...t.rows], cols = rows[0].cells.length + 1;
+    t.dataset.cj = '1'; t.classList.add('cj-tab');
+    const rows = [...t.rows];
     rows[0].cells[1].insertAdjacentHTML('afterend', '<th>Дата входа</th>');
     rows.slice(1).forEach((tr) => {
       const c = tr.cells, sym = c[0].textContent.trim(), dir = /short/i.test(c[1].textContent) ? 'short' : 'long', ent = numOf(c[2].textContent);
       const cand = items.filter((r) => r.src === 'journal' && r.status === 'open' && r.symbol === sym && r.dir === dir).sort((p, q) => Math.abs(p.entry - ent) - Math.abs(q.entry - ent))[0];
-      c[1].insertAdjacentHTML('afterend', `<td>${cand ? esc(fmtTs(cand.entryTs)) : '—'}</td>`);
+      c[1].insertAdjacentHTML('afterend', `<td style="white-space:nowrap">${cand ? esc(fmtTs(cand.entryTs)).replace(', ', '<br>') : '—'}</td>`);
       if (!cand) return;
-      c[0].innerHTML = `<a href="#" class="cj-link" data-open="${esc(cand.id)}">${esc(sym)} ▾</a>`;
-      tr.dataset.deal = cand.id; tr.dataset.cols = String(cols);
-      if (expanded.has(cand.id)) toggleRow(tr, true);
+      c[0].innerHTML = `<a href="#" class="cj-link" data-sym="${esc(sym)}">${esc(sym)} ▾</a>`;
+      tr.dataset.deal = cand.id;
     });
+    const heads = [...rows[0].cells].map((x) => x.textContent.trim());
+    rows.forEach((tr) => [...tr.cells].forEach((cell, i) => { if (HIDE_ON_PHONE.has(heads[i])) cell.classList.add('cj-m'); }));
+    rows.slice(1).forEach((tr) => { if (tr.dataset.deal && expanded.has(tr.dataset.deal)) toggleRow(tr, true); });
   });
 }
 
