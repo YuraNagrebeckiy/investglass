@@ -7,10 +7,10 @@ import { settle } from './simulator.js';
 
 const SILENT = new Set(['no_signal', 'duplicate', 'already_open']);
 
-// ctx: { now, accounts: { crypto: { store, enabled, cfg }, moex: {...} }, candidates: [{ market, id, name, hz }], analyze(c), priceOf(c, analysis), loadTrack(position, cls), classOf(market), memo, maxCandidates, maxNew }
+// ctx: { now, accounts: { crypto: { store, enabled, cfg, reserve?, cancel?, sync? }, moex: {...} }, candidates: [{ market, id, name, hz }], analyze(c), priceOf(c, analysis), loadTrack(position, cls), classOf(market), memo, maxCandidates, maxNew }
 // cfg: { riskPct, minNotional, maxNotional, maxOpen, feeRate, allowLong, allowShort, strongOnly, minStrength, maxChaseAtr, maxAgeMs }
 export async function runCycle(ctx) {
-  const now = Number.isFinite(ctx.now) ? ctx.now : Date.now(), memo = ctx.memo || new Map(), out = { checked: 0, opened: [], skipped: [], events: [], errors: [] };
+  const now = Number.isFinite(ctx.now) ? ctx.now : Date.now(), memo = ctx.memo || new Map(), out = { checked: 0, opened: [], skipped: [], events: [], errors: [], noFunds: [] };
   const classOf = ctx.classOf || ((m) => (m === 'crypto' ? 'crypto' : 'moex'));
   for (const [cls, a] of Object.entries(ctx.accounts || {})) {
     if (!a || !a.store) continue;
@@ -18,6 +18,7 @@ export async function runCycle(ctx) {
       if (!(await a.store.getAccount())) continue;
       const t = await a.store.tick((p) => ctx.loadTrack(p, cls), { now });
       for (const e of t.events) if (e.type !== 'no_data') out.events.push({ cls, ...e });
+      if (a.sync) await a.sync();
     } catch (e) { out.errors.push(`${cls}: ${e.message}`); }
   }
   const maxNew = ctx.maxNew > 0 ? ctx.maxNew : 5;
@@ -47,11 +48,18 @@ export async function runCycle(ctx) {
       const { decision, candles } = buildDecision(an, { name: c.name, price, nowSec: Math.floor(now / 1000), fee: cfg.feeRate });
       const r = openWithLimits(acct, open, decision, candles, { riskPct: cfg.riskPct, allowShort: cfg.allowShort !== false, minNotional: cfg.minNotional, maxNotional: cfg.maxNotional });
       if (!r.ok) { await logSkip(a, c, r.reason, r.text); continue; }
-      await a.store.commitOpen({ account: r.account, position: r.position, decision: { key: decision.key, market: c.market, id: c.id, hz: c.hz, dir: decision.dir, verdict: an.verdict, strength: an.strength, price } });
+      if (a.reserve) {
+        const f = await a.reserve(r.position);
+        if (!f.ok) { out.noFunds.push({ market: c.market, id: c.id, text: f.text }); await logSkip(a, c, 'no_funds', f.text); continue; }
+      }
+      try {
+        await a.store.commitOpen({ account: r.account, position: r.position, decision: { key: decision.key, market: c.market, id: c.id, hz: c.hz, dir: decision.dir, verdict: an.verdict, strength: an.strength, price } });
+      } catch (e) { if (a.cancel) await a.cancel(r.position); throw e; }
       out.opened.push({ key: decision.key, market: c.market, id: c.id, dir: decision.dir, qty: r.position.qty, entry: r.position.entry });
       memo.delete(`${c.market}:${c.id}:${c.hz}`);
     } catch (e) { out.errors.push(`${c.market}:${c.id}: ${e.message}`); }
   }
+  for (const a of Object.values(ctx.accounts || {})) { try { if (a && a.sync) await a.sync(); } catch (e) { out.errors.push('sync: ' + e.message); } }
   return out;
 }
 

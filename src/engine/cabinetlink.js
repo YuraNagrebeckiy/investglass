@@ -1,0 +1,57 @@
+// Связь автоторговли с «Кабинетом»: деньги на сделки берутся со счёта брокера в кабинете (крипта: брокер по крипте в USD (USDT), Мосбиржа: выбранный брокер в рублях).
+// Каждая позиция автоторговли резервирует на счёте брокера маржу и комиссию входа (как сделки из журнала), а при закрытии возвращает маржу с результатом.
+// Если денег на счёте не хватает, вход не проводится, и причина с точными суммами записывается в журнал решений. Чистые функции: кабинет передаётся как store из ledgerstore.js.
+import { openTrade, closeTrade, accountFor, cashCur } from './tradeops.js';
+
+const marketOf = (cls) => (cls === 'crypto' ? 'crypto' : 'stock');
+export const CAB_LABEL = { USD: 'USD (USDT)', RUB: '₽' };
+
+// Счёт кабинета для класса: { key, brokerId, name, cur, cash } или null, если брокер не добавлен.
+export function cabinetAccount(state, cls, brokerId) {
+  const acc = accountFor(state, { market: marketOf(cls), broker: brokerId });
+  if (!acc) return null;
+  const cur = cashCur(marketOf(cls));
+  return { key: acc.key, brokerId: acc.brokerId, name: acc.name, cur, cash: (acc.cash && acc.cash[cur]) || 0 };
+}
+// Брокеры для выбора: крипта имеет одного брокера по крипте, у Мосбиржи их может быть несколько.
+export function brokersOf(state, cls) {
+  const cur = cashCur(marketOf(cls));
+  return state.brokers.filter((b) => (cls === 'crypto' ? b.kind === 'crypto' : b.kind !== 'crypto')).map((b) => ({ brokerId: b.brokerId, name: b.name, cash: (b.cash && b.cash[cur]) || 0, cur }));
+}
+
+// Резерв денег под позицию. Повторный вызов по той же позиции безопасен (кабинет отвечает duplicate).
+export function reserveFunds(cab, cls, brokerId, pos, now = Date.now) {
+  let acc = null;
+  const r = cab.run((s) => {
+    acc = accountFor(s, { market: marketOf(cls), broker: brokerId });
+    if (!acc) return { error: cls === 'crypto' ? 'Брокер по крипте не добавлен в «Кабинете».' : 'Брокер Мосбиржи не добавлен в «Кабинете».' };
+    return openTrade(s, acc.key, { id: pos.id, symbol: pos.symbol, market: pos.market === 'crypto' ? 'crypto' : 'stock', dir: pos.dir, margin: pos.qty * pos.entry, fee: pos.feeIn, qty: pos.qty, price: pos.entry, lev: 1, ts: (pos.openedAt || Math.floor(now() / 1000)) * 1000 });
+  }, { opId: 'autoopen-' + pos.id, now: now() });
+  if (r.error && !r.duplicate) return { ok: false, text: r.error, short: r.short, need: r.need, have: r.have };
+  return { ok: true, key: acc && acc.key };
+}
+
+// Возврат денег по закрытой позиции: маржа плюс результат плюс комиссия входа (она уже учтена в результате). Нет позиции в кабинете: возвращать нечего.
+export function releaseFunds(cab, pos, now = Date.now) {
+  const credit = pos.qty * pos.entry + pos.net + pos.feeIn;
+  const r = cab.run((s) => {
+    const b = s.brokers.find((x) => x.positions && x.positions[pos.id]);
+    if (!b) return { error: 'Позиции нет на счёте кабинета.', missing: true };
+    return closeTrade(s, b.key, { id: pos.id, credit, net: pos.net, exitPrice: pos.exit, ts: (pos.exitT || Math.floor(now() / 1000)) * 1000 });
+  }, { opId: 'autoclose-' + pos.id, now: now() });
+  if (r.error && !r.duplicate && !r.missing) return { ok: false, text: r.error };
+  return { ok: true };
+}
+
+// Закрытые позиции симулятора, по которым деньги ещё не вернулись в кабинет, возвращаются и помечаются fundsReturned.
+export async function syncClosed(simStore, cab, now = Date.now) {
+  const done = [], failed = [];
+  for (const p of await simStore.listPositions('closed')) {
+    if (p.fundsReturned) continue;
+    const r = releaseFunds(cab, p, now);
+    if (!r.ok) { failed.push({ id: p.id, text: r.text }); continue; }
+    await simStore.backend.batch([{ op: 'put', store: 'positions', value: { ...p, fundsReturned: true } }]);
+    done.push(p.id);
+  }
+  return { done, failed };
+}
