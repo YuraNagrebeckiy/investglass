@@ -12,7 +12,7 @@ const cssv = (v) => getComputedStyle(document.documentElement).getPropertyValue(
 const { nf, sg } = fmt;
 const px = (x) => (Number.isFinite(+x) && x !== null ? (Math.abs(x) >= 100 ? nf(x, 2) : Math.abs(x) >= 1 ? nf(x, 4) : (+x).toPrecision(4)) : '—');
 const st = { f: 'all', src: 'all', q: '', limit: 30 };
-let items = [], loaded = 0, busy = false, view = null;
+let items = [], loaded = 0, busy = false;
 const stores = {};
 const store = (cls) => (stores[cls] ||= createStore(idbBackend('investglass-sim-' + cls)));
 
@@ -21,7 +21,7 @@ css.textContent = `#cabJ .cj-bar{display:flex;flex-wrap:wrap;gap:6px;align-items
 .cj-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px;margin:8px 0}.cj-card{border:1px solid var(--field-b,#ddd);border-radius:14px;padding:10px;cursor:pointer;background:var(--kpi,#f4f1ea)}.cj-card:active{opacity:.8}
 .cj-h{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between}.cj-t{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}.cj-t small,.cj-w small{display:block;opacity:.7;font-size:11px}.cj-t b{display:block;font-size:13px}.cj-t span{font-size:12px}
 .cj-w{font-size:12px;margin-top:4px;line-height:1.35}.cj-w div{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.cj-c{height:320px;margin:10px 0;border-radius:16px;overflow:hidden;background:var(--kpi,#f4f1ea)}
-.cj-f{padding:8px 10px;border-radius:10px;margin:6px 0;font-size:13px;line-height:1.4;background:var(--kpi,#f4f1ea)}.cj-f.bad{border-left:4px solid var(--bad,#A94841)}.cj-f.warn{border-left:4px solid var(--warn,#8E6420)}.cj-f.ok{border-left:4px solid var(--ok,#3F7052)}.cj-f.info{border-left:4px solid var(--info,#4A6B88)}.cj-full{font-size:13px;line-height:1.45}`;
+.cj-f{padding:8px 10px;border-radius:10px;margin:6px 0;font-size:13px;line-height:1.4;background:var(--kpi,#f4f1ea)}.cj-f.bad{border-left:4px solid var(--bad,#A94841)}.cj-f.warn{border-left:4px solid var(--warn,#8E6420)}.cj-f.ok{border-left:4px solid var(--ok,#3F7052)}.cj-f.info{border-left:4px solid var(--info,#4A6B88)}.cj-full{font-size:13px;line-height:1.45}.cj-link{font-weight:700;text-decoration:underline;cursor:pointer;color:inherit}.cj-x>td{padding:0!important;background:var(--kpi,#f4f1ea);white-space:normal}.cj-in{padding:8px;position:sticky;left:0;width:min(calc(100vw - 64px),900px);box-sizing:border-box}`;
 document.head.appendChild(css);
 
 async function gather() {
@@ -69,6 +69,7 @@ function draw() {
     if (e.target.id === 'cjMore') { st.limit += 30; draw(); return; }
     const c = e.target.closest('.cj-card'); if (c) openDeal(c.dataset.id);
   };
+  decorate();
   const q = $('cjQ'); if (q) q.oninput = () => { st.q = q.value; st.limit = 30; const pos = q.selectionStart; draw(); const n = $('cjQ'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } };
 }
 
@@ -96,7 +97,6 @@ function paint(chart, series, r, cs) {
   try { series.setMarkers(marks); } catch { /* метки не поддержаны */ }
   return { eb: !!eb, xb: !!xb };
 }
-function closeView() { if (view) { try { view.ro && view.ro.disconnect(); view.chart && view.chart.remove(); } catch { /* уже удалён */ } view = null; } const sh = $('cjSheet'); if (sh) sh.hidden = true; }
 
 function findings(a) { return a.findings.map((f) => `<div class="cj-f ${f.kind}">${{ bad: '⛔', warn: '⚠️', ok: '✅', info: 'ℹ️' }[f.kind]} ${esc(f.text)}</div>`).join('') || '<p class="hint">Замечаний нет.</p>'; }
 function nowBlock(r, a) {
@@ -109,48 +109,103 @@ function nowBlock(r, a) {
   else { if (c.floatR != null) rows.push(k('Сейчас в R', sg(c.floatR) + ' R', col(c.floatR))); if (c.floatGross != null) rows.push(k('Плавающий результат', money(c.floatGross, r.cur) + ' без комиссий', col(c.floatGross))); if (c.toStopPct != null) rows.push(k('До стопа', nf(c.toStopPct) + ' %', c.toStopPct < 0 ? 'bad' : '')); if (c.toTpPct != null) rows.push(k('До тейка', nf(c.toTpPct) + ' %', c.toTpPct < 0 ? 'good' : '')); }
   return `<div class="kpis">${rows.join('')}</div>`;
 }
-async function openDeal(id) {
-  const r = items.find((x) => x.id === id);
-  if (!r) return;
-  closeView();
-  let sh = $('cjSheet');
-  if (!sh) { sh = document.createElement('div'); sh.id = 'cjSheet'; sh.className = 'sheet'; document.body.appendChild(sh); }
-  sh.hidden = false;
+const views = new Map(), cache = new Map(), expanded = new Set();
+function dropView(root) { const v = root && views.get(root); if (v) { try { v.ro && v.ro.disconnect(); v.chart && v.chart.remove(); } catch { /* уже удалён */ } views.delete(root); } }
+async function candlesCached(r) {
+  const c = cache.get(r.id);
+  if (c && Date.now() - c.at < 60000) return c;
+  const x = await candlesFor(r), v = { ...x, at: Date.now() };
+  cache.set(r.id, v);
+  return v;
+}
+// Содержимое сделки: график, причины, сравнение с текущей ценой, разбор. root: окно или строка таблицы кабинета; onClose: закрыть или свернуть.
+async function mountDeal(r, root, onClose, closeLabel) {
+  dropView(root);
+  const token = r.id + ':' + Date.now();
+  root.__tok = token;
+  const q = (s) => root.querySelector(s), alive = () => root.isConnected && root.__tok === token;
   const open = r.status === 'open', kk = (t, v, sub = '') => `<div class="k"><small>${t}</small><b>${v}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
-  sh.innerHTML = `<div class="panel"><div class="sh-head"><div><h2>${esc(r.symbol)} <small>${r.dir === 'short' ? 'Short' : 'Long'}${r.src === 'auto' ? ' · автоторговля' : ''}</small></h2><span class="hint">${open ? 'Открытая сделка' : 'Закрытая сделка'}</span></div><button class="mini" id="cjX">Закрыть</button></div>
+  root.innerHTML = `<div class="sh-head"><div><h2>${esc(r.symbol)} <small>${r.dir === 'short' ? 'Short' : 'Long'}${r.src === 'auto' ? ' · автоторговля' : ''}</small></h2><span class="hint">${open ? 'Открытая сделка' : 'Закрытая сделка'}</span></div><button class="mini cjX">${closeLabel}</button></div>
   <div class="kpis">${kk('Вход', esc(fmtTs(r.entryTs)), 'цена ' + px(r.entry))}${kk('Выход', open ? 'ещё в сделке' : esc(fmtTs(r.exitTs)), open ? '' : 'цена ' + px(r.exit))}${kk('Результат', open ? '—' : esc(money(r.net, r.cur)), r.pnlR != null ? sg(r.pnlR) + ' R' : '')}${kk('Время в сделке', esc(holdText(r.entryTs, open ? Date.now() : r.exitTs)))}</div>
   <div class="kpis">${kk('Стоп (начальный)', px(r.stop0 ?? r.stop))}${kk('Тейк (начальный)', px(r.tp0 ?? r.tp))}${kk('Объём', px(r.qty))}${kk('Комиссии', r.fees != null ? nf(r.fees) + ' ' + r.cur : '—')}</div>
-  <div id="cjChart" class="cj-c"></div><p id="cjTf" class="hint">Загружаю график…</p>
+  <div class="cj-c cjChart"></div><p class="hint cjTf">Загружаю график…</p>
   <h3>Причина входа</h3><p class="cj-full">${esc(r.entryWhy)}</p>${open ? '' : `<h3>Причина выхода</h3><p class="cj-full">${esc(r.exitWhy)}</p>`}
-  <h3>Сравнение с текущим состоянием актива</h3><div id="cjNow"><p class="hint">Загружаю цену…</p></div>
-  <h3>Разбор ошибок</h3><div id="cjRev"><p class="hint">Считаю…</p></div>
-  ${r.src === 'journal' ? '<div class="row"><button class="btn sm ghost" id="cjEdit">Заметка и правка в журнале</button></div>' : ''}
-  <div class="note">Разбор строится по свечам и записи сделки, это учебная оценка задним числом, а не рекомендация. Сделки виртуальные.</div></div>`;
-  $('cjX').onclick = closeView;
-  sh.onclick = (e) => { if (e.target === sh) closeView(); };
-  const ed = $('cjEdit'); if (ed) ed.onclick = () => import('./jwin.js').then((m) => m.openEntry(r.raw.id)).catch(() => {});
+  <h3>Сравнение с текущим состоянием актива</h3><div class="cjNow"><p class="hint">Загружаю цену…</p></div>
+  <h3>Разбор ошибок</h3><div class="cjRev"><p class="hint">Считаю…</p></div>
+  ${r.src === 'journal' ? '<div class="row"><button class="btn sm ghost cjEdit">Заметка и правка в журнале</button></div>' : ''}
+  <div class="note">Разбор строится по свечам и записи сделки, это учебная оценка задним числом, а не рекомендация. Сделки виртуальные.</div>`;
+  q('.cjX').onclick = onClose;
+  const ed = q('.cjEdit'); if (ed) ed.onclick = () => import('./jwin.js').then((m) => m.openEntry(r.raw.id)).catch(() => {});
   try {
-    const { cs, tf } = await candlesFor(r);
-    if ($('cjSheet').hidden) return;
+    const { cs, tf } = await candlesCached(r);
+    if (!alive()) return;
     const a = analyze(r, cs, Date.now());
-    $('cjNow').innerHTML = nowBlock(r, a); $('cjRev').innerHTML = findings(a);
+    q('.cjNow').innerHTML = nowBlock(r, a); q('.cjRev').innerHTML = findings(a);
     await ensureLib();
-    const el = $('cjChart'), LW = window.LightweightCharts;
+    if (!alive()) return;
+    const el = q('.cjChart'), LW = window.LightweightCharts;
     el.innerHTML = '';
     const chart = LW.createChart(el, { height: 320, layout: { background: { color: 'transparent' }, textColor: cssv('--txt') }, grid: { vertLines: { color: cssv('--grid') }, horzLines: { color: cssv('--grid') } }, timeScale: { timeVisible: true }, rightPriceScale: { borderColor: cssv('--grid') } });
     const series = chart.addCandlestickSeries({ upColor: '#3F7052', downColor: '#A94841', borderVisible: false, wickUpColor: '#3F7052', wickDownColor: '#A94841' });
     series.setData(cs.map((c) => ({ time: c.t, open: c.o, high: c.h, low: c.l, close: c.c })));
     const m = paint(chart, series, r, cs);
     chart.timeScale().fitContent();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => chart.applyOptions({ width: el.clientWidth })) : null;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => { if (el.clientWidth) chart.applyOptions({ width: el.clientWidth }); }) : null;
     if (ro) ro.observe(el);
-    view = { chart, ro };
-    $('cjTf').textContent = `Свечи ${tf}. Линии: вход, начальные стоп и тейк${open ? '' : ', выход'}. ${m.eb ? '' : 'Момент входа раньше загруженных свечей, метка не показана. '}${open || m.xb ? '' : 'Момент выхода вне загруженных свечей. '}`;
+    views.set(root, { chart, ro });
+    q('.cjTf').textContent = `Свечи ${tf}. Линии: вход, начальные стоп и тейк${open ? '' : ', выход'}. ${m.eb ? '' : 'Момент входа раньше загруженных свечей, метка не показана. '}${open || m.xb ? '' : 'Момент выхода вне загруженных свечей. '}`;
   } catch (e) {
-    if ($('cjTf')) $('cjTf').textContent = 'Не удалось загрузить график или цену: ' + e.message;
-    if ($('cjNow')) $('cjNow').innerHTML = '<p class="hint">Текущая цена не загрузилась.</p>';
-    if ($('cjRev')) { const a = analyze(r, [], Date.now()); $('cjRev').innerHTML = findings(a); }
+    if (!alive()) return;
+    q('.cjTf').textContent = 'Не удалось загрузить график или цену: ' + e.message;
+    q('.cjNow').innerHTML = '<p class="hint">Текущая цена не загрузилась.</p>';
+    q('.cjRev').innerHTML = findings(analyze(r, [], Date.now()));
   }
+}
+function openDeal(id) {
+  const r = items.find((x) => x.id === id);
+  if (!r) return;
+  let sh = $('cjSheet');
+  if (!sh) { sh = document.createElement('div'); sh.id = 'cjSheet'; sh.className = 'sheet'; document.body.appendChild(sh); }
+  dropView(sh.firstElementChild);
+  sh.hidden = false; sh.innerHTML = '<div class="panel"></div>';
+  const root = sh.firstElementChild, close = () => { dropView(root); sh.hidden = true; };
+  sh.onclick = (e) => { if (e.target === sh) close(); };
+  mountDeal(r, root, close, 'Закрыть');
+}
+
+// В таблице «Открытые сделки» кабинета: колонка с датой и временем входа, название раскрывает всю информацию под строкой.
+const numOf = (s) => parseFloat(String(s).replace(/[\s\u00a0\u202f]/g, '').replace(',', '.'));
+function toggleRow(tr, force) {
+  const id = tr.dataset.deal, nxt = tr.nextElementSibling, isOpen = !!(nxt && nxt.classList.contains('cj-x'));
+  if (isOpen && force !== true) { dropView(nxt.querySelector('.cj-in')); nxt.remove(); expanded.delete(id); return; }
+  if (isOpen) return;
+  const r = items.find((x) => x.id === id);
+  if (!r) return;
+  const x = document.createElement('tr');
+  x.className = 'cj-x'; x.innerHTML = `<td colspan="${tr.dataset.cols}"><div class="cj-in"></div></td>`;
+  tr.after(x); expanded.add(id);
+  mountDeal(r, x.querySelector('.cj-in'), () => toggleRow(tr, false), 'Свернуть');
+}
+function decorate() {
+  const sec = $('cabinet');
+  if (!sec || !items.length) return;
+  sec.querySelectorAll('h3').forEach((h) => {
+    if (!/^Открытые сделки/.test(h.textContent.trim())) return;
+    const t = h.nextElementSibling && h.nextElementSibling.querySelector('table');
+    if (!t || t.dataset.cj) return;
+    t.dataset.cj = '1';
+    const rows = [...t.rows], cols = rows[0].cells.length + 1;
+    rows[0].cells[1].insertAdjacentHTML('afterend', '<th>Дата входа</th>');
+    rows.slice(1).forEach((tr) => {
+      const c = tr.cells, sym = c[0].textContent.trim(), dir = /short/i.test(c[1].textContent) ? 'short' : 'long', ent = numOf(c[2].textContent);
+      const cand = items.filter((r) => r.src === 'journal' && r.status === 'open' && r.symbol === sym && r.dir === dir).sort((p, q) => Math.abs(p.entry - ent) - Math.abs(q.entry - ent))[0];
+      c[1].insertAdjacentHTML('afterend', `<td>${cand ? esc(fmtTs(cand.entryTs)) : '—'}</td>`);
+      if (!cand) return;
+      c[0].innerHTML = `<a href="#" class="cj-link" data-open="${esc(cand.id)}">${esc(sym)} ▾</a>`;
+      tr.dataset.deal = cand.id; tr.dataset.cols = String(cols);
+      if (expanded.has(cand.id)) toggleRow(tr, true);
+    });
+  });
 }
 
 function inject() {
@@ -159,13 +214,17 @@ function inject() {
   const box = document.createElement('div');
   box.id = 'cabJ'; box.className = 'card glass';
   sec.appendChild(box);
+  for (const [root] of views) if (!root.isConnected) dropView(root);
   draw();
   refresh(false);
 }
 function attach() {
   const sec = $('cabinet');
   if (!sec) return false;
-  if (!sec.__cj) { sec.__cj = true; new MutationObserver(inject).observe(sec, { childList: true }); }
+  if (!sec.__cj) {
+    sec.__cj = true; new MutationObserver(inject).observe(sec, { childList: true });
+    sec.addEventListener('click', (e) => { const a = e.target.closest && e.target.closest('.cj-link'); if (!a) return; e.preventDefault(); const tr = a.closest('tr'); if (tr && tr.dataset.deal) toggleRow(tr); });
+  }
   inject();
   return true;
 }
