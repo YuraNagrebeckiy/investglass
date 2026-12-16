@@ -13,7 +13,7 @@ import { cachedFor } from './overview.js';
 import { HZS, loadWatch, saveWatch } from './engine/watch.js';
 import { notify } from './alerts.js';
 import { store as cab } from './ledgerstore.js';
-import { cabinetAccount, brokersOf, freezeFunds, thawFunds, frozenOf, CAB_LABEL } from './engine/cabinetlink.js';
+import { cabinetAccount, brokersOf, freezeFunds, thawFunds, frozenOf, resizeFreeze, CAB_LABEL } from './engine/cabinetlink.js';
 import { lastLife } from './lifelog.js';
 
 const EVERY = 15 * 60e3, CLS = ['crypto', 'moex'], RUNKEY = 'ig_autotrade_run', TAX_RATE = 0.13;
@@ -132,6 +132,12 @@ async function stopAuto() {
   if (run !== me) return;
   clearTimeout(me.timer); run = null; hold(false);
   try { localStorage.removeItem(RUNKEY); } catch { /* нет доступа */ }
+  const msg = await settleAll(close);
+  notify('Автоторговля выключена', msg.join('. ') || 'Новые входы выключены. Открытые позиции остались и не отслеживаются до следующего включения.', 'deal');
+}
+
+// Закрытие позиций (по желанию) и возврат замороженных денег в кабинет, когда позиций не осталось.
+async function settleAll(close) {
   const msg = [];
   for (const c of CLS) {
     if (close) { const r = await closeAll(store(c), lastPrice); if (r.closed.length || r.failed.length) msg.push(`${TITLE[c]}: закрыто ${r.closed.length}${r.failed.length ? ', не удалось ' + r.failed.length : ''}`); }
@@ -140,7 +146,31 @@ async function stopAuto() {
       if (acc) { const t = thawFunds(cab, c, acc.cash); if (t.ok) msg.push(`${TITLE[c]}: в кабинет возвращено ${nf(acc.cash)} ${CURRENCY[c]} (итог ${sg(acc.cash - acc.budget)})`); else msg.push(t.text); }
     }
   }
-  notify('Автоторговля выключена', msg.join('. ') || 'Новые входы выключены. Открытые позиции остались и не отслеживаются до следующего включения.', 'deal');
+  return msg;
+}
+
+// Кнопка при выключенной автоторговле: закрыть всё и вернуть резерв, чтобы не оставаться с замороженными деньгами.
+async function releaseAll() {
+  let open = 0;
+  for (const c of CLS) open += (await openOf(c)).length;
+  if (!confirm(open ? `Закрыть ${open} открытых виртуальных позиций по текущей цене и вернуть деньги в кабинет?` : 'Вернуть замороженные деньги в кабинет?')) return;
+  const msg = await settleAll(open > 0);
+  notify('Автоторговля: деньги возвращены', msg.join('. ') || 'Замороженных денег не было.', 'deal');
+}
+
+// Изменение выделенной суммы на ходу: увеличить можно на свободные деньги кабинета, уменьшить на свободные для входов (вложенное в позиции остаётся).
+async function resizeBudget(c, v) {
+  const el = $('apBud_' + c), acc = await store(c).getAccount(), ca = cabinetAccount(cab.read(), c, cfg[c].brokerId);
+  const back = () => { if (el && acc) el.value = acc.budget; };
+  if (!acc || !(v > 0)) { say('Выделенная сумма должна быть больше нуля.'); back(); return; }
+  const delta = v - acc.budget;
+  if (Math.abs(delta) < 1e-9) return;
+  if (delta > 0 && ca && delta > ca.cash + 1e-9) { say(`${TITLE[c]}: в кабинете свободно ${nf(ca.cash)} ${CAB_LABEL[ca.cur]}. Увеличить можно не больше чем на эту сумму.`); back(); return; }
+  if (delta < 0 && -delta > acc.cash + 1e-9) { say(`${TITLE[c]}: уменьшить можно не больше чем на ${nf(acc.cash)}: это деньги, свободные для входов, остальное вложено в открытые позиции.`); back(); return; }
+  const r = resizeFreeze(cab, c, delta);
+  if (!r.ok) { say(r.text); back(); return; }
+  await store(c).backend.batch([{ op: 'put', store: 'accounts', value: { ...acc, budget: acc.budget + delta, cash: acc.cash + delta } }]);
+  cfg[c].budget = v;
 }
 
 // После перезагрузки страницы (iOS выгружает вкладки) торговля возобновляется сама: резерв и позиции сохранены.
@@ -166,31 +196,36 @@ function readInputs() {
 
 const fld = (id, label, val, locked, step = 'any') => `<label style="display:flex;flex-direction:column;font-size:12px;gap:2px">${label}<input id="${id}" type="number" inputmode="decimal" step="${step}" min="0" value="${val || val === 0 ? esc(val) : ''}" style="width:104px"${locked ? ' disabled' : ''}></label>`;
 function block(c) {
-  const a = cfg[c], bs = brokersOf(cab.read(), c), lock = !!run || !!frozenOf(cab.read(), c);
+  const a = cfg[c], bs = brokersOf(cab.read(), c), lock = !!run || !!frozenOf(cab.read(), c), none = false;
   const pick = c === 'moex' ? `<label style="display:flex;flex-direction:column;font-size:12px;gap:2px">Брокер<select id="apBr_moex"${lock ? ' disabled' : ''}>${bs.length ? bs.map((b) => `<option value="${esc(b.brokerId)}"${b.brokerId === a.brokerId ? ' selected' : ''}>${esc(b.name)}</option>`).join('') : '<option value="">нет брокеров</option>'}</select></label>` : '';
   return `<fieldset style="border:1px solid var(--field-b);border-radius:12px;margin:6px 0;padding:8px"><legend><label class="chk"><input type="checkbox" id="apOn_${c}"${a.on ? ' checked' : ''}${lock ? ' disabled' : ''}> <b>${TITLE[c]}</b> (${CURRENCY[c]})</label></legend>
-  <div style="display:flex;flex-wrap:wrap;gap:8px">${pick}${fld('apBud_' + c, 'Выделить', a.budget, lock)}${fld('apMin_' + c, 'Сумма входа от', a.min, run)}${fld('apMax_' + c, 'до (0: без предела)', a.max, run)}${fld('apRisk_' + c, 'Риск на сделку, %', a.risk, run)}${fld('apMo_' + c, 'Макс. позиций', a.maxOpen, run, 1)}</div>
+  <div style="display:flex;flex-wrap:wrap;gap:8px">${pick}${fld('apBud_' + c, 'Выделить', a.budget, none)}${fld('apMin_' + c, 'Сумма входа от', a.min, none)}${fld('apMax_' + c, 'до (0: без предела)', a.max, none)}${fld('apRisk_' + c, 'Риск на сделку, %', a.risk, none)}${fld('apMo_' + c, 'Макс. позиций', a.maxOpen, none, 1)}</div>
   <div id="apCab_${c}" class="hint" style="margin-top:4px"></div></fieldset>`;
 }
 
 function build(box) {
-  const lock = !!run;
   box.innerHTML = `<div class="note" style="background:var(--kpi);color:var(--txt)"><label class="chk" style="margin:0"><input type="checkbox" id="apGo"${run ? ' checked' : ''}> <b>Автоторговля</b> (виртуальная)</label>
   <span class="hint" id="apState"></span>
   <div id="apAcc" style="margin-top:6px"></div>
   <details id="apDet"${detOpen ? ' open' : ''}><summary><b>Настройки автоторговли</b></summary>
   ${block('crypto')}${block('moex')}
-  <div style="display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;margin:6px 0"><label class="chk"><input type="checkbox" id="apLong"${cfg.allowLong ? ' checked' : ''}${lock ? ' disabled' : ''}> Long</label><label class="chk"><input type="checkbox" id="apShort"${cfg.allowShort ? ' checked' : ''}${lock ? ' disabled' : ''}> Short</label><label class="chk"><input type="checkbox" id="apStrong"${cfg.strongOnly ? ' checked' : ''}${lock ? ' disabled' : ''}> Только сильные</label>${fld('apStr', 'Мин. сила, 0–100', cfg.minStrength, lock, 1)}</div>
-  <p class="hint">Выделенная сумма замораживается в кабинете на время работы и меняется только при следующем включении. Short считается без платы за займ и funding. Если страница перезагрузится, торговля продолжится сама.</p></details>
+  <div style="display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;margin:6px 0"><label class="chk"><input type="checkbox" id="apLong"${cfg.allowLong ? ' checked' : ''}> Long</label><label class="chk"><input type="checkbox" id="apShort"${cfg.allowShort ? ' checked' : ''}> Short</label><label class="chk"><input type="checkbox" id="apStrong"${cfg.strongOnly ? ' checked' : ''}> Только сильные</label>${fld('apStr', 'Мин. сила, 0–100', cfg.minStrength, false, 1)}</div>
+  <p class="hint">Выделенная сумма замораживается в кабинете; её можно менять и во время работы: увеличить на свободные деньги кабинета, уменьшить на свободные для входов. Остальные настройки применяются со следующего прохода. Short считается без платы за займ и funding. Если страница перезагрузится, торговля продолжится сама.</p></details>
   <div id="apPos"></div><div id="apLog"></div>
-  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="mini" id="apAll">Весь журнал</button><button class="mini" id="apDl">Скачать копию (JSON)</button></div><div id="apFull"></div></div>`;
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="mini" id="apRel" hidden>Закрыть позиции и вернуть деньги в кабинет</button><button class="mini" id="apAll">Весь журнал</button><button class="mini" id="apDl">Скачать копию (JSON)</button></div><div id="apFull"></div></div>`;
   $('apDet').ontoggle = (e) => { detOpen = e.target.open; };
-  box.onchange = (e) => { if (e.target.id !== 'apGo') readInputs(); };
+  box.onchange = async (e) => {
+    const id = e.target.id, m = /^apBud_(crypto|moex)$/.exec(id);
+    if (id === 'apGo') return;
+    if (m && frozenOf(cab.read(), m[1])) { await resizeBudget(m[1], parseFloat(String(e.target.value).replace(',', '.'))); readInputs(); paint(); return; }
+    readInputs();
+  };
   $('apGo').onchange = async (e) => {
     const on = e.target.checked, ok = on ? await startAuto() : (await stopAuto(), true);
     if (on && !ok) e.target.checked = false;
     build(box);
   };
+  $('apRel').onclick = () => releaseAll().then(() => build(box)).catch((e) => alert('Не удалось: ' + e.message));
   $('apAll').onclick = showAll; $('apDl').onclick = () => download().catch((e) => alert('Не удалось скачать: ' + e.message));
   paint();
 }
@@ -202,12 +237,13 @@ async function paint() {
   const st = $('apState'), l = run && run.last, w = loadWatch(localStorage);
   if (st) st.textContent = run ? ` Работает: ${run.busy ? 'идёт проход…' : 'следующий проход в ' + hm(run.next)}. ${run.scanAt ? 'Кандидаты от ' + hm(run.scanAt) + '.' : 'Нет результатов просмотра: подождите автопроверку или нажмите «Просканировать заново».'}${l ? ` Последний проход ${hm(l.at)}: кандидатов ${l.candidates}, проверено ${l.checked}, открыто ${l.opened}, закрыто ${l.closed}${l.errors.length ? '; ошибки: ' + esc(l.errors.slice(0, 2).join('; ')) : ''}.` : ''}` : ' Выключена.';
   const lf = lastLife ? ` Последний перезапуск страницы ${hm(lastLife.at)}: ${lastLife.why}.` : '';
-  let accHtml = '', posHtml = '', logHtml = '';
+  let accHtml = '', posHtml = '', logHtml = '', anyFrozen = false;
   for (const c of CLS) {
     try {
       const s = store(c), ca = cabinetAccount(cab.read(), c, cfg[c].brokerId), fz = frozenOf(cab.read(), c), acc = await s.getAccount(), open = await openOf(c);
       const el = $('apCab_' + c);
       if (el) el.textContent = ca ? `Кабинет, «${ca.name}»: вам доступно ${nf(ca.cash)} ${CAB_LABEL[ca.cur]}${fz ? `; заморожено ${nf(fz.margin)}` : ''}. Выделить можно не больше доступной суммы.` : `Кабинет: ${c === 'crypto' ? 'брокер по крипте' : 'брокер Мосбиржи'} не добавлен.`;
+      if (fz) anyFrozen = true;
       if (fz && acc) {
         const invested = open.reduce((a, p) => a + p.qty * p.entry, 0), limit = acc.cash + invested, tax = c === 'moex' ? Math.max(0, acc.realized) * TAX_RATE : 0, cur = CURRENCY[c];
         accHtml += `<div class="hint"><b>${TITLE[c]}:</b> выделено ${nf(acc.budget)} ${cur}, лимит сейчас <b>${nf(limit)}</b> (результат ${sg(acc.realized)}, комиссии −${nf(acc.fees)}${tax ? `, налог по модели −${nf(tax)}` : ''}). В сделках ${nf(invested)} (${open.length} поз.), свободно для входов <b>${nf(acc.cash)}</b>. Заморожено в кабинете ${nf(fz.margin)}${ca ? `, вам доступно ${nf(ca.cash)}` : ''}.</div>`;
@@ -218,6 +254,7 @@ async function paint() {
     } catch { /* хранилище недоступно */ }
   }
   if ($('apAcc')) $('apAcc').innerHTML = (accHtml || '<div class="hint">Деньги не заморожены. Выделите сумму в настройках и включите автоторговлю.</div>') + (lf ? `<div class="hint">${esc(lf)}</div>` : '') + (run && !HZS.some((k) => w[k]) ? '<div class="hint">Отметьте горизонты автопроверки выше: без них новые кандидаты не появятся.</div>' : '');
+  if ($('apRel')) $('apRel').hidden = !!run || !anyFrozen;
   if ($('apPos')) $('apPos').innerHTML = posHtml;
   if ($('apLog')) $('apLog').innerHTML = logHtml;
 }
