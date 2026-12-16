@@ -55,3 +55,30 @@ export async function syncClosed(simStore, cab, now = Date.now) {
   }
   return { done, failed };
 }
+
+// Заморозка выделенной суммы: пока автоторговля включена, деньги лежат в кабинете отдельной позицией «Автоторговля (резерв)»,
+// поэтому их нельзя случайно потратить в других разделах. При выключении резерв возвращается с итогом (прибыль или убыток).
+export const freezeId = (cls) => 'autofreeze-' + cls;
+export function frozenOf(state, cls) {
+  for (const b of state.brokers) { const p = b.positions && b.positions[freezeId(cls)]; if (p) return { key: b.key, name: b.name, margin: p.margin, brokerId: b.brokerId }; }
+  return null;
+}
+export function freezeFunds(cab, cls, brokerId, amount, now = Date.now) {
+  const r = cab.run((s) => {
+    const acc = accountFor(s, { market: marketOf(cls), broker: brokerId });
+    if (!acc) return { error: cls === 'crypto' ? 'Брокер по крипте не добавлен в «Кабинете».' : 'Брокер Мосбиржи не добавлен в «Кабинете».' };
+    return openTrade(s, acc.key, { id: freezeId(cls), symbol: 'Автоторговля (резерв)', market: cls === 'crypto' ? 'crypto' : 'stock', dir: 'long', margin: amount, fee: 0, qty: 1, price: amount, lev: 1, ts: now() });
+  }, { opId: 'autofreeze-' + cls + '-' + now() + '-' + Math.random().toString(36).slice(2, 8), now: now() });
+  if (r.error && !r.duplicate) return { ok: false, text: r.error };
+  return { ok: true };
+}
+// finalCash: сколько осталось на виртуальном счёте автоторговли после закрытия позиций; разница с замороженной суммой и есть итог (по Мосбирже он попадает в налоговую базу брокера).
+export function thawFunds(cab, cls, finalCash, now = Date.now) {
+  const r = cab.run((s) => {
+    const f = frozenOf(s, cls);
+    if (!f) return { error: 'Резерва нет.', missing: true };
+    return closeTrade(s, f.key, { id: freezeId(cls), credit: finalCash, net: finalCash - f.margin, exitPrice: finalCash, ts: now() });
+  }, { opId: 'autothaw-' + cls + '-' + now() + '-' + Math.random().toString(36).slice(2, 8), now: now() });
+  if (r.error && !r.duplicate && !r.missing) return { ok: false, text: r.error };
+  return { ok: true };
+}
