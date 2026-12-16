@@ -5,7 +5,7 @@ import { lastRun } from './engine/scan.js';
 import { cachedFor } from './overview.js';
 import { HZS } from './engine/watch.js';
 import * as moex from './data/moex.js';
-import { aliasesFor, matchNews } from './engine/newsmatch.js';
+import { aliasesFor, matchNews, generalNews } from './engine/newsmatch.js';
 import { DEFAULTS, isFree, parseSlots, slotsText, dueSlot, nextSlot, allowance, chunk, hid, buildMessages, parseReply, score, label, verdict, adjusted, utcDay } from './engine/newsscore.js';
 
 const $ = (id) => document.getElementById(id);
@@ -70,27 +70,34 @@ function modelChain(c) {
 async function callModel(model, messages, key, maxTokens = 4000) {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 60000);
   try {
-    const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST', signal: ctl.signal,
-      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', 'HTTP-Referer': location.origin, 'X-Title': 'InvestGlass' },
-      body: JSON.stringify({ model, messages, temperature: 0, max_tokens: maxTokens }),
-    });
+    let r;
+    try {
+      r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST', signal: ctl.signal,
+        headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', 'HTTP-Referer': location.origin, 'X-Title': 'InvestGlass' },
+        body: JSON.stringify({ model, messages, temperature: 0, max_tokens: maxTokens }),
+      });
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      const er = new Error('нет связи с openrouter.ai: сеть, регион или блокировщик не пропускают запрос (в лимит запросов это не засчитано)'); er.net = true; throw er;
+    }
+    addUsage();
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.error) { const m = (j.error && (j.error.message || j.error.code)) || 'HTTP ' + r.status; throw new Error(r.status === 429 ? 'лимит провайдера (429): ' + m : r.status === 401 ? 'ключ не принят (401)' : r.status === 402 ? 'нужен баланс (402)' : m); }
+    if (!r.ok || j.error) { const m = (j.error && (j.error.message || j.error.code)) || 'HTTP ' + r.status; throw new Error(r.status === 429 ? 'лимит провайдера (429): ' + m : r.status === 401 ? 'ключ не принят (401)' : r.status === 403 ? 'доступ закрыт (403): регион, модерация или ограничение ключа. ' + m : r.status === 402 ? 'нужен баланс (402)' : m); }
     const msg = j.choices && j.choices[0] && j.choices[0].message, c = msg && msg.content;
     const text = Array.isArray(c) ? c.map((x) => x.text || '').join('') : String(c || '');
     if (!text.trim()) throw new Error('пустой ответ');
     return text;
-  } catch (e) { throw new Error(e.name === 'AbortError' ? 'модель не ответила за 60 с' : e.message); } finally { clearTimeout(t); }
+  } catch (e) { const er = new Error(e.name === 'AbortError' ? 'модель не ответила за 60 с' : e.message); er.net = !!e.net; throw er; } finally { clearTimeout(t); }
 }
 
-function recompute(cands, heads, cache, now) {
+function recompute(cands, heads, cache, now, gens = new Set()) {
   const out = rd('na_scores', {});
   for (const c of cands) {
     const hs = heads.get(c.k) || [];
     const items = hs.map((x) => { const e = cache[hid(x)]; return e ? { s: e.s, rel: e.rel, w: e.w, d: x.d, t: x.t, u: x.u } : null; }).filter(Boolean);
     const sc = score(items, now, c.hz);
-    out[c.k] = { score: sc ? sc.score : null, n: items.length, total: hs.length, hz: c.hz, at: now, items: items.sort((a, b) => Math.abs(b.s) - Math.abs(a.s)).slice(0, 8) };
+    out[c.k] = { score: sc ? sc.score : null, n: items.length, total: hs.length, gen: gens.has(c.k), hz: c.hz, at: now, items: items.sort((a, b) => Math.abs(b.s) - Math.abs(a.s)).slice(0, 8) };
   }
   const keys = Object.keys(out);
   if (keys.length > 150) keys.sort((a, b) => (out[a].at || 0) - (out[b].at || 0)).slice(0, keys.length - 150).forEach((k) => delete out[k]);
@@ -109,34 +116,39 @@ async function run(slot, manual) {
     const cands = candidates();
     if (!cands.length) { say('Нет результатов «Общего анализа»: запустите просмотр, новости берутся только для подходящих активов.'); return; }
     const feed = await loadFeed(), heads = new Map(), cache = rd('na_cache', {}), need = [];
+    const recent = feed.filter((x) => x && x.d && x.d * 1000 >= now - 72 * 3600e3);
+    const gens = new Set();
     for (const cd of cands) {
-      const hs = headlinesFor(feed, cd); heads.set(cd.k, hs);
+      let hs = headlinesFor(feed, cd);
+      if (!hs.length) { hs = generalNews(feed, cd.r.market, 3).filter((x) => !x.d || x.d * 1000 >= now - 72 * 3600e3); if (hs.length) gens.add(cd.k); }
+      heads.set(cd.k, hs);
       const fresh = hs.filter((x) => !cache[hid(x)]);
       if (fresh.length) need.push({ k: cd.k, name: cd.r.name, market: cd.r.market, h: fresh });
     }
-    let reqs = 0, ok = 0, lastErr = '';
+    let reqs = 0, ok = 0, lastErr = '', netDown = false;
     for (const batch of chunk(need, 8)) {
       if (reqs >= budget) break;
       for (const model of modelChain(c)) {
         if (reqs >= budget) break;
-        reqs++; addUsage();
+        reqs++;
         try {
           const parsed = parseReply(await callModel(model, buildMessages(batch, now), key), batch);
           if (!parsed) throw new Error('ответ не в формате JSON');
           for (const [k, rows] of parsed) { const a = batch.find((x) => x.k === k); for (const r of rows) cache[hid(a.h[r.i])] = { s: r.s, rel: r.rel, w: r.w, at: now }; }
           ok++; break;
-        } catch (e) { lastErr = model + ': ' + e.message; }
+        } catch (e) { lastErr = model + ': ' + e.message; if (e.net) { netDown = true; break; } }
       }
+      if (netDown) break;
     }
     const ck = Object.keys(cache);
     if (ck.length > 2500) ck.sort((a, b) => (cache[a].at || 0) - (cache[b].at || 0)).slice(0, ck.length - 2500).forEach((k) => delete cache[k]);
     wr('na_cache', cache);
-    recompute(cands, heads, cache, now);
-    const withNews = cands.filter((cd) => (heads.get(cd.k) || []).length).length;
-    if (need.length && !ok) { failUntil = Date.now() + 10 * 60e3; say(`Оценить заголовки не удалось. ${lastErr}`); }
+    recompute(cands, heads, cache, now, gens);
+    const own = cands.filter((cd) => (heads.get(cd.k) || []).length && !gens.has(cd.k)).length, feedInfo = `лента: ${feed.length} заголовков, за 72 часа ${recent.length}`;
+    if (need.length && !ok) { failUntil = Date.now() + 10 * 60e3; say(`Оценить заголовки не удалось: ${lastErr}. ${feedInfo}.`); }
     else {
       if (slot && !manual) markDone(slot.key);
-      say(`Готово: активов ${cands.length}, с заголовками ${withNews}, запросов ${reqs}${need.length ? `, новых пачек оценено ${ok} из ${chunk(need, 8).length}` : ', новых заголовков нет'}.${lastErr ? ' Были сбои: ' + lastErr : ''}`);
+      say(`Готово: активов ${cands.length}, со своими заголовками ${own}, с общими новостями рынка ${gens.size}, запросов ${reqs}${need.length ? `, новых пачек оценено ${ok} из ${chunk(need, 8).length}` : ', новых заголовков нет'}.${lastErr ? ' Были сбои: ' + lastErr : ''} ${feedInfo}.`);
     }
     window.dispatchEvent(new CustomEvent('ig-news-scores'));
   } catch (e) { failUntil = Date.now() + 10 * 60e3; say('Ошибка: ' + e.message); } finally { running = false; draw(); redo(); }
@@ -148,12 +160,14 @@ async function checkModels() {
   if (!key) { lastCheck = [{ id: '', ok: false, msg: 'Нет ключа.' }]; draw(); return; }
   const list = c.models.filter(isFree).slice(0, 3), res = [];
   running = true; draw();
-  for (const id of list) {
-    addUsage();
+  let reach = null;
+  try { const r = await fetch('https://openrouter.ai/api/v1/models'); reach = r.ok ? { id: 'openrouter.ai', ok: true, msg: 'сервер доступен из этой сети' } : { id: 'openrouter.ai', ok: false, msg: 'сервер ответил кодом ' + r.status }; } catch { reach = { id: 'openrouter.ai', ok: false, msg: 'сервер не открывается из этой сети (регион, провайдер, VPN или блокировщик)' }; }
+  res.push(reach);
+  for (const id of reach.ok ? list : []) {
     try { const t = await callModel(id, [{ role: 'user', content: 'Верни только JSON {"ok":true}' }], key, 800); res.push({ id, ok: /"ok"\s*:\s*true/i.test(t), msg: /"ok"/i.test(t) ? 'работает' : 'ответ не по формату' }); } catch (e) { res.push({ id, ok: false, msg: e.message }); }
   }
   running = false;
-  const good = res.filter((x) => x.ok).map((x) => x.id);
+  const good = res.filter((x) => x.ok && x.id !== 'openrouter.ai').map((x) => x.id);
   wr('na_ok', good); lastCheck = res; draw();
 }
 
@@ -202,7 +216,7 @@ function decorate() {
     let cell = '<span class="hint">нет</span>';
     if (s && s.score != null) {
       const cls = 'na-' + label(s.score), mark = v === 'against' ? ' <b class="na-neg">против</b>' : v === 'confirm' ? ' <b class="na-pos">подтв.</b>' : '';
-      cell = `<span class="${cls}" title="${esc(s.items.slice(0, 3).map((x) => sg(x.s) + ' ' + x.t).join('\n'))}">${s.score > 0 ? '▲' : s.score < 0 ? '▼' : '●'} ${sg(s.score)}</span>${mark}`;
+      cell = `<span class="${cls}" title="${esc(s.items.slice(0, 3).map((x) => sg(x.s) + ' ' + x.t).join('\n'))}">${s.score > 0 ? '▲' : s.score < 0 ? '▼' : '●'} ${sg(s.score)}</span>${s.gen ? ' <small class="hint">рынок</small>' : ''}${mark}`;
     } else if (s && s.total === 0) cell = '<span class="hint" title="По активу нет заголовков в ленте">нет заголовков</span>';
     tr.insertAdjacentHTML('beforeend', `<td>${cell}</td>`);
     if (c.hideAgainst && v === 'against') { tr.style.display = 'none'; hidden++; }
@@ -227,9 +241,9 @@ function cardBlock(card) {
   let inner;
   if (s && s.score != null) {
     const v = verdict(r.dir, s.score), vt = { confirm: 'новости подтверждают направление', against: 'новости против направления', neutral: 'новости не дают чёткого сигнала', none: '' }[v];
-    inner = `<p><b class="na-${label(s.score)}">${s.score > 0 ? '▲' : s.score < 0 ? '▼' : '●'} ${sg(s.score)}</b> по ${s.n} из ${s.total} заголовков: ${esc(vt)}. Уверенность с учётом новостей: <b>${nf(adjusted(base, r.dir, s.score), 0)} %</b> (без новостей ${nf(base, 0)} %).</p>`
+    inner = `<p><b class="na-${label(s.score)}">${s.score > 0 ? '▲' : s.score < 0 ? '▼' : '●'} ${sg(s.score)}</b> по ${s.n} из ${s.total} заголовков${s.gen ? ' (своих заголовков нет, оценены общие новости рынка, вес ниже)' : ''}: ${esc(vt)}. Уверенность с учётом новостей: <b>${nf(adjusted(base, r.dir, s.score), 0)} %</b> (без новостей ${nf(base, 0)} %).</p>`
       + `<ul>${s.items.map((x) => `<li class="na-li"><b class="${x.s > 0 ? 'na-pos' : x.s < 0 ? 'na-neg' : 'na-neu'}">${sg(x.s)}</b> <a href="${esc(x.u)}" target="_blank" rel="noopener noreferrer">${esc(x.t)}</a> <small class="hint">${esc({ asset: 'про актив', sector: 'про отрасль', macro: 'про рынок' }[x.rel] || '')}${x.w ? ': ' + esc(x.w) : ''}${x.d ? ', ' + when(x.d) : ''}</small></li>`).join('')}</ul>`;
-  } else if (s && s.total === 0) inner = '<p class="hint">В ленте нет заголовков по этому активу, оценки новостей нет.</p>';
+  } else if (s && s.total === 0) inner = '<p class="hint">В ленте нет заголовков по этому активу и общих новостей рынка, оценки нет.</p>';
   else inner = `<p class="hint">Оценки пока нет. Следующий слот: ${esc(nextText(c))}, или нажмите «Обновить новости сейчас» в блоке «Новости ИИ».</p>`;
   div.innerHTML = `<h3>Новости ИИ</h3>${inner}<p class="hint">Оценка тона заголовков моделью, не прогноз цены: прочтите источник.</p>`;
   const tn = card.querySelector('#tnBox');
