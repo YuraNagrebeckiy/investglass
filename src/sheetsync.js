@@ -5,6 +5,9 @@ import { mergeKey } from './engine/syncmerge.js';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const RES = new Set(['ig_user', 'ig_users', 'ig_sound', 'ig_bsize', 'ig_theme']);
+// Служебные ключи устройства (список совпадений, флаг работы автоторговли, журнал перезапусков страницы): они меняются постоянно и важны только этому устройству.
+// В облако они не отправляются и из облака не принимаются: иначе каждое их изменение запускало бы синхронизацию и перезагрузку страницы.
+const LOCAL = new Set(['ig_og_hits', 'ig_autotrade_run', 'ig_life', 'ig_life_last', 'ig_starts']);
 const DEL = '__deleted__', LABEL = { ig_cabinet: 'Кабинет', ig_cabinetbak: 'Копия кабинета', ig_journal: 'Журнал' };
 const profile = localStorage.getItem('ig_user') || '';
 const PFX = profile ? 'u:' + profile + ':' : '';
@@ -69,7 +72,7 @@ function collect() {
     const k = localStorage.key(i);
     if (!k.startsWith(PFX)) continue;
     const name = k.slice(PFX.length);
-    if (!name.startsWith('ig_') || RES.has(name)) continue;
+    if (!name.startsWith('ig_') || RES.has(name) || LOCAL.has(name)) continue;
     const v = localStorage.getItem(name);
     if (v != null) out[name] = v;
   }
@@ -78,9 +81,14 @@ function collect() {
 function setLocal(k, v) { applying = true; try { localStorage.setItem(k, v); } finally { applying = false; } }
 function removeLocal(k) { applying = true; try { localStorage.removeItem(k); } finally { applying = false; } }
 
+// Проверяет защиту от петли: страница обновляется из-за облака не чаще одного раза в 3 минуты (метка в sessionStorage переживает перезагрузку).
 function reloadSoon() {
   const a = document.activeElement;
   if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { status = 'Получены новые данные: страница обновится, когда вы закончите ввод.'; draw(); setTimeout(reloadSoon, 8000); return; }
+  let last = 0;
+  try { last = Number(sessionStorage.getItem('cloud_reload')) || 0; } catch { /* нет доступа */ }
+  if (Date.now() - last < 180000) { status = 'Получены новые данные из облака: страница обновится при следующем открытии.'; draw(); return; }
+  try { sessionStorage.setItem('cloud_reload', String(Date.now())); } catch { /* нет доступа */ }
   location.reload();
 }
 
@@ -94,11 +102,12 @@ async function sync(manual) {
     if (!meta.init) { Object.keys(collect()).forEach((k) => { meta.dirty[k] = 1; }); meta.init = true; saveMeta(); }
     for (let round = 0; round < 4; round++) {
       const d = {}, bk = {};
-      for (const k of Object.keys(meta.dirty)) { const v = localStorage.getItem(k); d[k] = v === null ? null : v; bk[k] = meta.revs[k] || 0; }
+      for (const k of Object.keys(meta.dirty)) { if (LOCAL.has(k)) { delete meta.dirty[k]; continue; } const v = localStorage.getItem(k); d[k] = v === null ? null : v; bk[k] = meta.revs[k] || 0; }
       const j = await post('sync', { since: meta.ver, d, bk }, 60000);
       for (const [k, rev] of Object.entries(j.applied || {})) { meta.revs[k] = rev; delete meta.dirty[k]; }
       const incoming = { ...(j.delta || {}), ...(j.conflicts || {}) }, choices = [];
       for (const [k, o] of Object.entries(incoming)) {
+        if (LOCAL.has(k)) { meta.revs[k] = o.rev; continue; }
         const conflict = !!(j.conflicts && j.conflicts[k]) || !!meta.dirty[k];
         if (!conflict) { if (o.value === DEL) removeLocal(k); else setLocal(k, o.value); meta.revs[k] = o.rev; changed = true; continue; }
         const mine = localStorage.getItem(k);
@@ -148,8 +157,8 @@ function markDirty(name) {
   const due = Date.now() + (critical(name) ? 400 : 3000);
   if (!timerAt || due < timerAt) { clearTimeout(timer); timerAt = due; timer = setTimeout(() => { timerAt = 0; sync(); }, due - Date.now()); }
 }
-SP.setItem = function (k, v) { const r = setI.call(this, k, v); if (typeof k === 'string' && k.startsWith('ig_') && !RES.has(k)) markDirty(k); return r; };
-SP.removeItem = function (k) { const r = delI.call(this, k); if (typeof k === 'string' && k.startsWith('ig_') && !RES.has(k)) markDirty(k); return r; };
+SP.setItem = function (k, v) { const r = setI.call(this, k, v); if (typeof k === 'string' && k.startsWith('ig_') && !RES.has(k) && !LOCAL.has(k)) markDirty(k); return r; };
+SP.removeItem = function (k) { const r = delI.call(this, k); if (typeof k === 'string' && k.startsWith('ig_') && !RES.has(k) && !LOCAL.has(k)) markDirty(k); return r; };
 
 function draw() {
   const box = $('shBox'); if (!box) return;
