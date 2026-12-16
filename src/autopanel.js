@@ -1,0 +1,265 @@
+// Автоторговля внутри окна «Общий анализ»: одна галочка рядом с автопроверкой и все настройки в одном месте. Торговля виртуальная.
+// Включение: проверка настроек и денег в кабинете, заморозка выделенной суммы на счёте брокера, запуск автопроверки и цикла раз в 15 минут (анализ и вход вместе).
+// Выключение: выбор «закрыть всё по текущей цене» или «только остановить входы»; когда позиций нет, резерв возвращается в кабинет с итогом (прибыль или убыток).
+import * as okx from './data/okx.js';
+import * as moex from './data/moex.js';
+import { createStore, idbBackend } from './store/simstore.js';
+import { newAccount } from './engine/simulator.js';
+import { analyzeHorizon, closedOnly } from './engine/analyzer.js';
+import { horizonSpec } from './engine/horizons.js';
+import { runCycle, closeAll } from './engine/autoloop.js';
+import { loadCfg, saveCfg, validateCfg, toEngineCfg, TITLE, CURRENCY } from './engine/autocfg.js';
+import { cachedFor } from './overview.js';
+import { HZS, loadWatch, saveWatch } from './engine/watch.js';
+import { notify } from './alerts.js';
+import { store as cab } from './ledgerstore.js';
+import { cabinetAccount, brokersOf, freezeFunds, thawFunds, frozenOf, CAB_LABEL } from './engine/cabinetlink.js';
+import { lastLife } from './lifelog.js';
+
+const EVERY = 15 * 60e3, CLS = ['crypto', 'moex'], RUNKEY = 'ig_autotrade_run', TAX_RATE = 0.13;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const nf = (x, d = 2) => (Number.isFinite(x) ? new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(x) : '—');
+const sg = (x) => (x > 0 ? '+' : x < 0 ? '−' : '') + nf(Math.abs(x));
+const hm = (t) => new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+const clsOf = (m) => (m === 'crypto' ? 'crypto' : 'moex');
+const NO_MOEX = new Set(['5m', '15m', '30m', '4h']), NO_OKX = new Set(['10m']);
+const REASON = { stop: 'стоп', tp: 'тейк', stop_gap: 'стоп с гэпом', tp_gap: 'тейк с гэпом', time: 'по времени', manual_close: 'закрыто вручную' };
+
+let cfg = loadCfg(localStorage), run = null, fees = null, detOpen = false;
+const stores = {};
+const store = (cls) => (stores[cls] ||= createStore(idbBackend('investglass-sim-' + cls)));
+const hold = (on) => import('./wakelock.js').then((m) => m.hold('autotrade', on)).catch(() => {});
+const openOf = async (cls) => (await store(cls).listPositions()).filter((p) => p.status !== 'closed');
+
+async function getFees() {
+  if (fees) return fees;
+  const j = await fetch('config/fees.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null), b0 = j && j.brokers && j.brokers[0];
+  fees = { crypto: (j && j.crypto && j.crypto.okx && j.crypto.okx.spot && j.crypto.okx.spot.taker) || 0.001, moex: b0 ? b0.brokerRate + b0.exchangeStock : 0.001 };
+  return fees;
+}
+function loadCandles(c, tf) {
+  if (c.market === 'crypto') return NO_OKX.has(tf) ? Promise.reject(new Error('tf')) : okx.candles(c.id, tf, 300);
+  if (NO_MOEX.has(tf)) return Promise.reject(new Error('tf'));
+  if (c.market === 'fx') return moex.fx(c.id.replace('RUB', ''), tf).then((r) => r.candles);
+  return moex.candles(c.id, tf);
+}
+function collect() {
+  const seen = new Set(), list = [];
+  let at = null;
+  for (const hz of HZS) {
+    const c = cachedFor(hz);
+    if (!c) continue;
+    at = at == null ? c.at : Math.min(at, c.at);
+    for (const r of c.results) { const k = `${r.market}:${r.id}:${hz}`; if (!seen.has(k)) { seen.add(k); list.push({ market: r.market, id: r.id, name: r.name, hz }); } }
+  }
+  return { list, at };
+}
+
+// Один проход: позиции догоняются по свечам, кандидаты из последнего просмотра пересчитываются ядром и при «идеальном входе» открываются на выделенные деньги.
+async function cycle() {
+  if (!run || run.busy) return;
+  const me = run, cache = new Map();
+  me.busy = true; paint();
+  try {
+    const f = await getFees(), { list, at } = collect(), accounts = {};
+    me.scanAt = at;
+    for (const cls of CLS) if (cfg[cls].on) accounts[cls] = { store: store(cls), enabled: true, cfg: toEngineCfg(cfg, cls, f[cls]) };
+    const analyze = async (c) => {
+      const spec = horizonSpec(c.market, c.hz), byTf = {};
+      for (const tf of spec.tfs) { try { byTf[tf] = await loadCandles(c, tf); } catch { /* таймфрейма нет: ядро отметит ограничение данных */ } }
+      cache.set(c, byTf);
+      return analyzeHorizon({ market: c.market, id: c.id, byTf, hz: c.hz, now: Date.now(), fee: f[clsOf(c.market)] });
+    };
+    const priceOf = async (c, an) => {
+      const byTf = cache.get(c) || {}, r = an.spec.roles, cs = (byTf[r.entry] && byTf[r.entry].length ? byTf[r.entry] : byTf[r.primary]) || [];
+      return cs.length ? cs[cs.length - 1].c : NaN;
+    };
+    const loadTrack = async (p) => closedOnly(await loadCandles({ market: p.market, id: p.symbol }, p.tf), p.tf, Date.now()).candles;
+    const out = await runCycle({ now: Date.now(), accounts, candidates: list, analyze, priceOf, loadTrack, memo: me.memo, maxCandidates: 40, maxNew: 5 });
+    for (const s of out.skipped.filter((x) => ['cash_below_min', 'no_budget', 'size_below_min'].includes(x.reason)).slice(0, 2)) notify('Автоторговля: не хватает выделенных денег', `${s.id}: ${s.text}`, 'reversal');
+    for (const o of out.opened) notify('Автоторговля: вход', `${o.id} ${o.dir === 'long' ? 'Long' : 'Short'}: в сделку ${nf(o.qty * o.entry)} по ${nf(o.entry, 6)} (виртуально)`, 'deal');
+    for (const e of out.events) if (REASON[e.type]) notify('Автоторговля: выход', `${e.id.split(':')[1] || e.id}: ${REASON[e.type]}`, e.type.startsWith('tp') ? 'deal' : 'reversal');
+    me.last = { at: Date.now(), candidates: list.length, checked: out.checked, opened: out.opened.length, closed: out.events.filter((e) => REASON[e.type]).length, errors: out.errors };
+  } catch (e) { me.last = { at: Date.now(), candidates: 0, checked: 0, opened: 0, closed: 0, errors: [e.message] }; }
+  me.busy = false;
+  if (run === me) { me.next = Date.now() + (me.last.candidates === 0 ? 60e3 : EVERY); clearTimeout(me.timer); me.timer = setTimeout(cycle, Math.max(1000, me.next - Date.now())); }
+  paint();
+}
+
+const lastPrice = async (p) => { const cs = await loadCandles({ market: p.market, id: p.symbol }, p.tf); return cs && cs.length ? cs[cs.length - 1].c : NaN; };
+const say = (t) => alert(t);
+
+// Включение: проверки, заморозка денег в кабинете, автопроверка и цикл.
+async function startAuto() {
+  readInputs();
+  const v = validateCfg(cfg);
+  if (!v.ok) { say('Автоторговля не запущена:\n' + v.errors.join('\n')); return false; }
+  const st = cab.read();
+  for (const c of v.active) {
+    const ca = cabinetAccount(st, c, cfg[c].brokerId), fz = frozenOf(st, c);
+    if (!ca && !fz) { say(`${TITLE[c]}: ${c === 'crypto' ? 'брокер по крипте' : 'брокер Мосбиржи'} не добавлен в «Кабинете». Добавьте его и пополните счёт.`); return false; }
+    if (!fz) {
+      if ((await openOf(c)).length) { say(`${TITLE[c]}: есть открытые позиции без резерва (после прошлой версии). Закройте их выключением с закрытием и включите заново.`); return false; }
+      if (cfg[c].budget > ca.cash + 1e-9) { say(`${TITLE[c]}: на счёте «${ca.name}» в кабинете свободно ${nf(ca.cash)} ${CAB_LABEL[ca.cur]}. Выделить можно не больше этой суммы.`); return false; }
+    }
+  }
+  const lines = v.active.map((c) => `${TITLE[c]}: ${frozenOf(st, c) ? 'резерв уже заморожен' : nf(cfg[c].budget) + ' ' + CURRENCY[c] + ' будет заморожено в кабинете'}, вход от ${nf(cfg[c].min)} до ${cfg[c].max > 0 ? nf(cfg[c].max) : 'без ограничения'}, риск ${nf(cfg[c].risk)} %, не более ${cfg[c].maxOpen} позиций`);
+  if (!confirm(`Включить виртуальную автоторговлю?\n\n${lines.join('\n')}\nНаправления: ${[cfg.allowLong ? 'Long' : '', cfg.allowShort ? 'Short' : ''].filter(Boolean).join(' и ')}${cfg.strongOnly ? ', только сильные сигналы' : ''}\n\nЗамороженные деньги нельзя потратить в других разделах, пока автоторговля не выключена. Ордера на биржи не отправляются.`)) return false;
+  for (const c of v.active) {
+    if (frozenOf(cab.read(), c)) continue;
+    const fr = freezeFunds(cab, c, cfg[c].brokerId, cfg[c].budget);
+    if (!fr.ok) { say(fr.text); return false; }
+    await store(c).backend.batch([{ op: 'put', store: 'accounts', value: newAccount(cfg[c].budget, { currency: CURRENCY[c] }) }]);
+  }
+  const w = loadWatch(localStorage);
+  if (!HZS.some((k) => w[k])) { for (const k of HZS) w[k] = true; saveWatch(localStorage, w); }
+  for (const k of HZS) if (w[k]) window.dispatchEvent(new CustomEvent('ig-watch', { detail: { key: k, on: true } }));
+  run = { timer: null, busy: false, memo: new Map(), last: null, next: Date.now(), scanAt: null };
+  try { localStorage.setItem(RUNKEY, '1'); } catch { /* нет места */ }
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch { /* не поддерживается */ }
+  hold(true); cycle();
+  return true;
+}
+
+// Выключение: по желанию закрыть позиции; когда их нет, резерв возвращается в кабинет с итогом.
+async function stopAuto() {
+  const me = run;
+  if (!me) return;
+  let open = 0;
+  for (const c of CLS) open += (await openOf(c)).length;
+  const close = open > 0 && confirm(`Открытых виртуальных позиций: ${open}.\n\nОК: закрыть их все по текущей цене и вернуть деньги в кабинет.\nОтмена: только остановить новые входы; позиции и резерв останутся, пока вы их не закроете.`);
+  if (run !== me) return;
+  clearTimeout(me.timer); run = null; hold(false);
+  try { localStorage.removeItem(RUNKEY); } catch { /* нет доступа */ }
+  const msg = [];
+  for (const c of CLS) {
+    if (close) { const r = await closeAll(store(c), lastPrice); if (r.closed.length || r.failed.length) msg.push(`${TITLE[c]}: закрыто ${r.closed.length}${r.failed.length ? ', не удалось ' + r.failed.length : ''}`); }
+    if (frozenOf(cab.read(), c) && !(await openOf(c)).length) {
+      const acc = await store(c).getAccount();
+      if (acc) { const t = thawFunds(cab, c, acc.cash); if (t.ok) msg.push(`${TITLE[c]}: в кабинет возвращено ${nf(acc.cash)} ${CURRENCY[c]} (итог ${sg(acc.cash - acc.budget)})`); else msg.push(t.text); }
+    }
+  }
+  notify('Автоторговля выключена', msg.join('. ') || 'Новые входы выключены. Открытые позиции остались и не отслеживаются до следующего включения.', 'deal');
+}
+
+// После перезагрузки страницы (iOS выгружает вкладки) торговля возобновляется сама: резерв и позиции сохранены.
+async function resume() {
+  if (run || localStorage.getItem(RUNKEY) !== '1') return;
+  const v = validateCfg(cfg);
+  if (!v.ok) { localStorage.removeItem(RUNKEY); return; }
+  try { for (const c of v.active) if (!(await store(c).getAccount()) || !frozenOf(cab.read(), c)) throw new Error('нет резерва'); } catch { localStorage.removeItem(RUNKEY); return; }
+  run = { timer: null, busy: false, memo: new Map(), last: null, next: Date.now(), scanAt: null };
+  hold(true); cycle(); paint();
+  notify('Автоторговля продолжена', 'Страница перезагрузилась, торговля возобновлена: резерв и позиции сохранены.', 'deal');
+}
+
+function readInputs() {
+  const num = (id) => { const e = $(id), v = e ? parseFloat(String(e.value).replace(',', '.')) : NaN; return Number.isFinite(v) ? v : 0; };
+  for (const c of CLS) {
+    if (!$('apOn_' + c)) return;
+    cfg[c] = { on: $('apOn_' + c).checked, budget: num('apBud_' + c), min: num('apMin_' + c), max: num('apMax_' + c), risk: num('apRisk_' + c), maxOpen: Math.round(num('apMo_' + c)), brokerId: ($('apBr_' + c) && $('apBr_' + c).value) || '' };
+  }
+  cfg.allowLong = $('apLong').checked; cfg.allowShort = $('apShort').checked; cfg.strongOnly = $('apStrong').checked; cfg.minStrength = num('apStr');
+  saveCfg(localStorage, cfg);
+}
+
+const fld = (id, label, val, locked, step = 'any') => `<label style="display:flex;flex-direction:column;font-size:12px;gap:2px">${label}<input id="${id}" type="number" inputmode="decimal" step="${step}" min="0" value="${val || val === 0 ? esc(val) : ''}" style="width:104px"${locked ? ' disabled' : ''}></label>`;
+function block(c) {
+  const a = cfg[c], bs = brokersOf(cab.read(), c), lock = !!run || !!frozenOf(cab.read(), c);
+  const pick = c === 'moex' ? `<label style="display:flex;flex-direction:column;font-size:12px;gap:2px">Брокер<select id="apBr_moex"${lock ? ' disabled' : ''}>${bs.length ? bs.map((b) => `<option value="${esc(b.brokerId)}"${b.brokerId === a.brokerId ? ' selected' : ''}>${esc(b.name)}</option>`).join('') : '<option value="">нет брокеров</option>'}</select></label>` : '';
+  return `<fieldset style="border:1px solid var(--field-b);border-radius:12px;margin:6px 0;padding:8px"><legend><label class="chk"><input type="checkbox" id="apOn_${c}"${a.on ? ' checked' : ''}${lock ? ' disabled' : ''}> <b>${TITLE[c]}</b> (${CURRENCY[c]})</label></legend>
+  <div style="display:flex;flex-wrap:wrap;gap:8px">${pick}${fld('apBud_' + c, 'Выделить', a.budget, lock)}${fld('apMin_' + c, 'Сумма входа от', a.min, run)}${fld('apMax_' + c, 'до (0: без предела)', a.max, run)}${fld('apRisk_' + c, 'Риск на сделку, %', a.risk, run)}${fld('apMo_' + c, 'Макс. позиций', a.maxOpen, run, 1)}</div>
+  <div id="apCab_${c}" class="hint" style="margin-top:4px"></div></fieldset>`;
+}
+
+function build(box) {
+  const lock = !!run;
+  box.innerHTML = `<div class="note" style="background:var(--kpi);color:var(--txt)"><label class="chk" style="margin:0"><input type="checkbox" id="apGo"${run ? ' checked' : ''}> <b>Автоторговля</b> (виртуальная)</label>
+  <span class="hint" id="apState"></span>
+  <div id="apAcc" style="margin-top:6px"></div>
+  <details id="apDet"${detOpen ? ' open' : ''}><summary><b>Настройки автоторговли</b></summary>
+  ${block('crypto')}${block('moex')}
+  <div style="display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;margin:6px 0"><label class="chk"><input type="checkbox" id="apLong"${cfg.allowLong ? ' checked' : ''}${lock ? ' disabled' : ''}> Long</label><label class="chk"><input type="checkbox" id="apShort"${cfg.allowShort ? ' checked' : ''}${lock ? ' disabled' : ''}> Short</label><label class="chk"><input type="checkbox" id="apStrong"${cfg.strongOnly ? ' checked' : ''}${lock ? ' disabled' : ''}> Только сильные</label>${fld('apStr', 'Мин. сила, 0–100', cfg.minStrength, lock, 1)}</div>
+  <p class="hint">Выделенная сумма замораживается в кабинете на время работы и меняется только при следующем включении. Short считается без платы за займ и funding. Если страница перезагрузится, торговля продолжится сама.</p></details>
+  <div id="apPos"></div><div id="apLog"></div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="mini" id="apAll">Весь журнал</button><button class="mini" id="apDl">Скачать копию (JSON)</button></div><div id="apFull"></div></div>`;
+  $('apDet').ontoggle = (e) => { detOpen = e.target.open; };
+  box.onchange = (e) => { if (e.target.id !== 'apGo') readInputs(); };
+  $('apGo').onchange = async (e) => {
+    const on = e.target.checked, ok = on ? await startAuto() : (await stopAuto(), true);
+    if (on && !ok) e.target.checked = false;
+    build(box);
+  };
+  $('apAll').onclick = showAll; $('apDl').onclick = () => download().catch((e) => alert('Не удалось скачать: ' + e.message));
+  paint();
+}
+
+// Деньги по каждому счёту: выделено, лимит сейчас (с учётом результата, комиссий и налога по модели), в сделках, свободно для входов, заморожено, доступно вам.
+async function paint() {
+  const box = $('apBox');
+  if (!box) return;
+  const st = $('apState'), l = run && run.last, w = loadWatch(localStorage);
+  if (st) st.textContent = run ? ` Работает: ${run.busy ? 'идёт проход…' : 'следующий проход в ' + hm(run.next)}. ${run.scanAt ? 'Кандидаты от ' + hm(run.scanAt) + '.' : 'Нет результатов просмотра: подождите автопроверку или нажмите «Просканировать заново».'}${l ? ` Последний проход ${hm(l.at)}: кандидатов ${l.candidates}, проверено ${l.checked}, открыто ${l.opened}, закрыто ${l.closed}${l.errors.length ? '; ошибки: ' + esc(l.errors.slice(0, 2).join('; ')) : ''}.` : ''}` : ' Выключена.';
+  const lf = lastLife ? ` Последний перезапуск страницы ${hm(lastLife.at)}: ${lastLife.why}.` : '';
+  let accHtml = '', posHtml = '', logHtml = '';
+  for (const c of CLS) {
+    try {
+      const s = store(c), ca = cabinetAccount(cab.read(), c, cfg[c].brokerId), fz = frozenOf(cab.read(), c), acc = await s.getAccount(), open = await openOf(c);
+      const el = $('apCab_' + c);
+      if (el) el.textContent = ca ? `Кабинет, «${ca.name}»: вам доступно ${nf(ca.cash)} ${CAB_LABEL[ca.cur]}${fz ? `; заморожено ${nf(fz.margin)}` : ''}. Выделить можно не больше доступной суммы.` : `Кабинет: ${c === 'crypto' ? 'брокер по крипте' : 'брокер Мосбиржи'} не добавлен.`;
+      if (fz && acc) {
+        const invested = open.reduce((a, p) => a + p.qty * p.entry, 0), limit = acc.cash + invested, tax = c === 'moex' ? Math.max(0, acc.realized) * TAX_RATE : 0, cur = CURRENCY[c];
+        accHtml += `<div class="hint"><b>${TITLE[c]}:</b> выделено ${nf(acc.budget)} ${cur}, лимит сейчас <b>${nf(limit)}</b> (результат ${sg(acc.realized)}, комиссии −${nf(acc.fees)}${tax ? `, налог по модели −${nf(tax)}` : ''}). В сделках ${nf(invested)} (${open.length} поз.), свободно для входов <b>${nf(acc.cash)}</b>. Заморожено в кабинете ${nf(fz.margin)}${ca ? `, вам доступно ${nf(ca.cash)}` : ''}.</div>`;
+      }
+      if (open.length) posHtml += `<h4 style="margin:8px 0 4px">${TITLE[c]}: открытые автоматические сделки</h4><div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Вход</th><th>В сделке</th><th>Стоп</th><th>Тейк</th><th></th></tr>${open.map((p) => `<tr><td>${esc(p.name)} <span class="tag">авто</span></td><td>${p.dir === 'long' ? 'Long' : 'Short'}</td><td>${nf(p.entry, 6)}</td><td>${nf(p.qty * p.entry)}</td><td>${nf(p.stop, 6)}</td><td>${nf(p.tp, 6)}</td><td>${p.status === 'review' ? 'проверить' : ''}</td></tr>`).join('')}</table></div>`;
+      const ds = await s.listDecisions(8);
+      if (ds.length) logHtml += `<div class="hint" style="margin-top:6px"><b>${TITLE[c]}, последние решения:</b><br>${ds.map((d) => `${hm(d.at)} ${esc(kind(d))} ${esc(String(d.key || '').split(':')[1] || '')} ${esc(detail(d))}`).join('<br>')}</div>`;
+    } catch { /* хранилище недоступно */ }
+  }
+  if ($('apAcc')) $('apAcc').innerHTML = (accHtml || '<div class="hint">Деньги не заморожены. Выделите сумму в настройках и включите автоторговлю.</div>') + (lf ? `<div class="hint">${esc(lf)}</div>` : '') + (run && !HZS.some((k) => w[k]) ? '<div class="hint">Отметьте горизонты автопроверки выше: без них новые кандидаты не появятся.</div>' : '');
+  if ($('apPos')) $('apPos').innerHTML = posHtml;
+  if ($('apLog')) $('apLog').innerHTML = logHtml;
+}
+const kind = (d) => (d.kind === 'open' ? 'ВХОД (авто)' : String(d.kind).startsWith('close:') ? 'ВЫХОД ' + (REASON[String(d.kind).slice(6)] || '') : String(d.kind).replace('skip:', 'пропуск: '));
+const detail = (d) => (d.text ? d.text : typeof d.net === 'number' ? `итог ${sg(d.net)}` : d.verdict ? `${d.verdict}, сила ${d.strength}, цена ${nf(d.price, 6)}` : '');
+
+async function showAll() {
+  const box = $('apFull');
+  if (!box) return;
+  box.textContent = 'Загрузка…';
+  let html = '';
+  for (const c of CLS) {
+    try {
+      const ds = await store(c).listDecisions(500);
+      html += `<h4 style="margin:8px 0 4px">${TITLE[c]}: журнал (${ds.length}, не более 500)</h4>` + (ds.length ? `<div class="scroll"><table><tr><th>Время</th><th>Тип</th><th>Актив</th><th>Подробности</th></tr>${ds.map((d) => `<tr><td>${new Date(d.at).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}</td><td>${esc(kind(d))}</td><td>${esc(String(d.key || '').split(':')[1] || '')}</td><td>${esc(detail(d))}</td></tr>`).join('')}</table></div>` : '<p class="hint">Записей нет</p>');
+    } catch (e) { html += `<p class="hint">${esc(e.message)}</p>`; }
+  }
+  box.innerHTML = html;
+}
+async function download() {
+  const out = { exportedAt: Date.now(), crypto: await store('crypto').exportAll(), moex: await store('moex').exportAll() };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = `autotrade-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// Панель встраивается в окно «Общий анализ» сразу после блока галочек автопроверки и перерисовывается вместе с окном.
+function inject() {
+  const w = $('ogW');
+  if (!w || $('apBox')) return;
+  const box = document.createElement('div');
+  box.id = 'apBox';
+  w.insertAdjacentElement('afterend', box);
+  build(box);
+}
+
+if (typeof document !== 'undefined') {
+  new MutationObserver(inject).observe(document.body, { childList: true, subtree: true });
+  window.addEventListener('ig-ledger', () => paint());
+  document.addEventListener('visibilitychange', () => { if (run && !document.hidden && !run.busy && Date.now() >= run.next) cycle(); });
+  setTimeout(resume, 4000);
+  inject();
+}
