@@ -48,7 +48,7 @@ const q = new URLSearchParams(location.search);
 const OFF = new Set((q.get('off') || '').split(',').filter(Boolean));
 const SAFE = q.has('safe') || loopGuard;
 // Порядок загрузки: сначала то, что нужно сразу, потом остальное. В облегчённом режиме дополнительные модули не грузятся.
-const MODULES = ['closeform', 'stopmove', 'scanpersist', 'autoscan', 'cabinet', 'cabjournal', 'fxtrade', 'jsync', 'wakelock', 'cryptotop', 'netcheck', 'bonds2', 'equity', 'buy', 'tradeplan', 'tickernews', 'reportalert',
+const MODULES = ['closeform', 'stopmove', 'scanpersist', 'autoscan', 'cabinet', 'cabjournal', 'cabpnl', 'fxtrade', 'jsync', 'wakelock', 'cryptotop', 'netcheck', 'bonds2', 'equity', 'buy', 'tradeplan', 'tickernews', 'reportalert',
   'cardcharts', 'chartlegend', 'assetcard', 'entrymark', 'desc', 'profilepanel', 'journalreport', 'planlevels', 'entryplan', 'ideadrag', 'exitsnap', 'levelsrep',
   'indlessons', 'assetpro', 'horizonview', 'autopanel'];
 const idle = () => new Promise((r) => (window.requestIdleCallback ? window.requestIdleCallback(() => r(), { timeout: 400 }) : setTimeout(r, 40)));
