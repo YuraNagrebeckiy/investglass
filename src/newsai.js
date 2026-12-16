@@ -1,6 +1,6 @@
 // Новости как дополнительный индикатор для входа. После «Общего анализа» для подходящих активов берутся заголовки из общей ленты, а модель через OpenRouter
 // оценивает каждый заголовок (от -2 до +2). Запросы идут по расписанию слотов и тратят суточный лимит частями; оценки заголовков запоминаются, повторно не отправляются.
-// Только бесплатные модели. Ключ и данные модуля хранятся только на этом устройстве (ключи na_*, в облако не уходят). Оценка тона заголовка не прогноз цены.
+// Только бесплатные модели. Ключ OpenRouter по умолчанию хранится в аккаунте (ключ ig_na_key синхронизируется между устройствами), по желанию только на этом устройстве (na_key). Остальные данные модуля (na_*) остаются на устройстве. Оценка тона заголовка не прогноз цены.
 import { lastRun } from './engine/scan.js';
 import { cachedFor } from './overview.js';
 import { HZS } from './engine/watch.js';
@@ -14,8 +14,13 @@ const rd = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); retu
 const wr = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* нет места */ } };
 const nf = (x, d = 2) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(x);
 const sg = (x) => (x > 0 ? '+' : x < 0 ? '−' : '') + nf(Math.abs(x));
-const cfg = () => ({ ...DEFAULTS, ...rd('na_cfg', {}), paid: false });
-const getKey = () => localStorage.getItem('na_key') || '';
+const cfg = () => ({ ...DEFAULTS, cloud: true, ...rd('na_cfg', {}), paid: false });
+const getKey = () => localStorage.getItem('ig_na_key') || localStorage.getItem('na_key') || '';
+function setKey(v, cloud = cfg().cloud) {
+  if (cloud) { localStorage.setItem('ig_na_key', v); localStorage.removeItem('na_key'); }
+  else { localStorage.setItem('na_key', v); localStorage.removeItem('ig_na_key'); }
+}
+const dropKey = () => { localStorage.removeItem('ig_na_key'); localStorage.removeItem('na_key'); };
 const usage = (now = Date.now()) => { const u = rd('na_usage', null); return u && u.day === utcDay(now) ? u : { day: utcDay(now), used: 0 }; };
 const addUsage = () => { const u = usage(); u.used++; wr('na_usage', u); };
 const keyOf = (r) => r.market + ':' + (r.id || r.name);
@@ -180,9 +185,9 @@ function draw() {
   if (!box) return;
   const c = cfg(), u = usage(), last = rd('na_last', null), ok = rd('na_ok', []);
   box.innerHTML = `<details><summary><b>Новости ИИ</b> <span class="hint">индикатор для входа: ${c.enabled && getKey() ? 'включён' : 'выключен'}, запросов сегодня ${u.used} из ${c.daily}</span></summary>
-  <p class="hint">Для активов из этого списка берутся заголовки ленты, модель оценивает каждый от −2 до +2. Это тон заголовка, а не прогноз цены: новости подтверждают или предупреждают, вход сами не создают. Используются только бесплатные модели. Ключ хранится только на этом устройстве и в облако не уходит.</p>
+  <p class="hint">Для активов из этого списка берутся заголовки ленты, модель оценивает каждый от −2 до +2. Это тон заголовка, а не прогноз цены: новости подтверждают или предупреждают, вход сами не создают. Используются только бесплатные модели. ${c.cloud ? 'Ключ хранится в вашем аккаунте и подтягивается на других устройствах после входа под тем же именем (в Google Таблице, как и остальные данные аккаунта).' : 'Ключ хранится только на этом устройстве.'}</p>
   <div class="row"><input type="password" id="naKey" placeholder="Ключ OpenRouter (sk-or-…)" autocomplete="off" value="${getKey() ? '••••••••' : ''}"><button class="mini" id="naSave">Сохранить ключ</button><button class="mini" id="naClear">Удалить ключ</button></div>
-  <div class="row"><label><input type="checkbox" id="naEn"${c.enabled ? ' checked' : ''}> Обновлять по расписанию</label><label><input type="checkbox" id="naHide"${c.hideAgainst ? ' checked' : ''}> Скрывать, где новости против</label></div>
+  <div class="row"><label><input type="checkbox" id="naEn"${c.enabled ? ' checked' : ''}> Обновлять по расписанию</label><label><input type="checkbox" id="naHide"${c.hideAgainst ? ' checked' : ''}> Скрывать, где новости против</label><label><input type="checkbox" id="naCloud"${c.cloud ? ' checked' : ''}> Хранить ключ в аккаунте (один раз на все устройства)</label></div>
   <div class="row"><label>Слоты по Москве (время:запросов) <input type="text" id="naSlots" value="${esc(slotsText(c.slots))}" size="38"></label></div>
   <div class="row"><label>Лимит в сутки <input type="number" id="naDaily" value="${c.daily}" min="5" max="1000" style="width:90px"></label><label>Резерв для ручных <input type="number" id="naRes" value="${c.reserve}" min="0" max="200" style="width:80px"></label><button class="mini" id="naApply">Применить</button></div>
   <div class="row"><button class="btn sm" id="naNow"${running ? ' disabled' : ''}>Обновить новости сейчас</button><button class="btn sm ghost" id="naCheck"${running ? ' disabled' : ''}>Проверить модели</button></div>
@@ -190,11 +195,13 @@ function draw() {
   ${lastCheck ? `<ul>${lastCheck.map((x) => `<li class="na-li ${x.ok ? 'na-pos' : 'na-neg'}">${esc(x.id)}: ${esc(x.msg)}</li>`).join('')}</ul><p class="hint">Проверка тратит по одному запросу на модель.</p>` : ''}
   ${running ? '<p class="hint">Идёт работа с моделью…</p>' : last ? `<p class="hint">Последний запуск ${new Date(last.at).toLocaleTimeString('ru-RU', { timeStyle: 'short' })}: ${esc(last.text)}</p>` : ''}</details>`;
   const q = (id) => $(id);
-  q('naSave').onclick = () => { const v = q('naKey').value.trim(); if (v && !/^•+$/.test(v)) { localStorage.setItem('na_key', v); wr('na_ok', []); lastCheck = null; } draw(); };
-  q('naClear').onclick = () => { localStorage.removeItem('na_key'); wr('na_ok', []); draw(); };
+  q('naSave').onclick = () => { const v = q('naKey').value.trim(); if (v && !/^•+$/.test(v)) { setKey(v); wr('na_ok', []); lastCheck = null; } draw(); };
+  q('naClear').onclick = () => { dropKey(); wr('na_ok', []); draw(); };
   q('naApply').onclick = () => {
     const s = parseSlots(q('naSlots').value);
-    wr('na_cfg', { ...cfg(), enabled: q('naEn').checked, hideAgainst: q('naHide').checked, slots: s.length ? s : DEFAULTS.slots, daily: Math.max(5, +q('naDaily').value || 50), reserve: Math.max(0, +q('naRes').value || 0) });
+    const cloud = q('naCloud').checked, k = getKey();
+    if (k && cloud !== cfg().cloud) setKey(k, cloud);
+    wr('na_cfg', { ...cfg(), cloud, enabled: q('naEn').checked, hideAgainst: q('naHide').checked, slots: s.length ? s : DEFAULTS.slots, daily: Math.max(5, +q('naDaily').value || 50), reserve: Math.max(0, +q('naRes').value || 0) });
     wr('na_ok', []); draw(); redo();
   };
   q('naNow').onclick = () => run(null, true);
@@ -267,6 +274,7 @@ function tick() {
   if (s) run(s, false);
 }
 if (typeof document !== 'undefined') {
+  if (cfg().cloud && !localStorage.getItem('ig_na_key') && localStorage.getItem('na_key')) setKey(localStorage.getItem('na_key'), true);
   document.addEventListener('click', (e) => {
     const tr = e.target && e.target.closest ? e.target.closest('#ogT tr[data-i]') : null;
     if (tr) current = lastRun.results[+tr.dataset.i] || null;
