@@ -1,6 +1,7 @@
 // Правила «идеального входа» для автоторговли: чистые функции без сети и хранилища.
 // Вход возможен только если свежий пересчёт ядра (analyzer.js) по-прежнему даёт LONG или SHORT, данные пригодны, цена не ушла от сигнала,
 // а на таймфрейме уточнения входа нет красных индикаторов против сделки. Любой отказ возвращает причину для журнала решений.
+// Причины, когда плана сделки нет: no_data (расчёт не вернулся, свечи не загрузились), bad_quality (данных недостаточно), no_signal (сигнал пропал), no_plan (сигнал есть, а стоп и тейк не рассчитаны).
 import { TF_SEC } from './horizons.js';
 
 const fin = Number.isFinite;
@@ -10,8 +11,12 @@ const anyRed = (L) => !!L && [L.ema, L.macd, L.rsi].includes('red');
 
 export function entryGate(an, price, cfg = {}) {
   const c = { ...GATE_DEFAULTS, ...cfg }, now = fin(c.now) ? c.now : Date.now();
-  if (!an || !an.plan || !an.spec) return no('no_plan', 'Нет расчёта или плана сделки');
+  if (!an) return no('no_data', 'Нет данных для расчёта: свечи не загрузились или анализ не вернул результат');
   const m = /^(STRONG_)?(LONG|SHORT)$/.exec(an.verdict || '');
+  if (!an.plan || !an.spec) {
+    if (!m) return an.quality && !['ok', 'limited'].includes(an.quality.status) ? no('bad_quality', 'Данных недостаточно для расчёта') : no('no_signal', `Вердикт ${an.verdict || '—'}: условий входа нет`);
+    return no('no_plan', 'Сигнал есть, но план сделки (стоп и тейк) не рассчитан');
+  }
   if (!m) return no('no_signal', `Вердикт ${an.verdict || '—'}: условий входа нет`);
   const dir = m[2].toLowerCase(), strong = !!m[1];
   if (!an.quality || !['ok', 'limited'].includes(an.quality.status)) return no('bad_quality', 'Данных недостаточно для входа');

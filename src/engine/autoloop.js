@@ -6,6 +6,7 @@ import { openWithLimits } from './autotrade.js';
 import { settle } from './simulator.js';
 
 const SILENT = new Set(['no_signal', 'duplicate', 'already_open']);
+const REPEAT_MS = 24 * 3600e3;
 
 // ctx: { now, accounts: { crypto: { store, enabled, cfg, reserve?, cancel?, sync? }, moex: {...} }, candidates: [{ market, id, name, hz }], analyze(c), priceOf(c, analysis), loadTrack(position, cls), classOf(market), memo, maxCandidates, maxNew }
 // cfg: { riskPct, minNotional, maxNotional, maxOpen, feeRate, allowLong, allowShort, strongOnly, minStrength, maxChaseAtr, maxAgeMs }
@@ -22,13 +23,27 @@ export async function runCycle(ctx) {
     } catch (e) { out.errors.push(`${cls}: ${e.message}`); }
   }
   const maxNew = ctx.maxNew > 0 ? ctx.maxNew : 5;
+  // Память страницы сбрасывается при перезапуске, поэтому последняя причина по каждому активу берётся ещё и из журнала решений хранилища: та же причина не пишется повторно в течение суток.
+  const recent = new Map();
+  const lastOf = async (a) => {
+    let m = recent.get(a.store);
+    if (!m) {
+      m = new Map();
+      try { for (const d of [...(await a.store.listDecisions(500))].sort((x, y) => (x.at || 0) - (y.at || 0))) if (d && d.key) m.set(d.key, { kind: d.kind, at: d.at || 0 }); } catch { /* журнал недоступен: пишем как раньше */ }
+      recent.set(a.store, m);
+    }
+    return m;
+  };
   const logSkip = async (a, c, reason, text) => {
     out.skipped.push({ market: c.market, id: c.id, hz: c.hz, reason, text });
     if (SILENT.has(reason)) return;
-    const k = `${c.market}:${c.id}:${c.hz}`;
+    const k = `${c.market}:${c.id}:${c.hz}`, kind = 'skip:' + reason;
     if (memo.get(k) === reason) return;
     memo.set(k, reason);
-    await a.store.logDecision({ key: k, kind: 'skip:' + reason, at: now, market: c.market, id: c.id, hz: c.hz, text });
+    const m = await lastOf(a), prev = m.get(k);
+    if (prev && prev.kind === kind && now - prev.at < REPEAT_MS) return;
+    await a.store.logDecision({ key: k, kind, at: now, market: c.market, id: c.id, hz: c.hz, text });
+    m.set(k, { kind, at: now });
   };
   for (const c of (ctx.candidates || []).slice(0, ctx.maxCandidates > 0 ? ctx.maxCandidates : 60)) {
     if (out.opened.length >= maxNew) break;
