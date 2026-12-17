@@ -12,6 +12,8 @@ const TIERS_RU = { WATCH: 'WATCH', POTENTIAL: 'POTENTIAL', TOP: 'TOP SIGNAL', RE
 const dirName = (d) => (d === 'long' ? 'LONG' : d === 'short' ? 'SHORT' : 'НЕ ОПРЕДЕЛЕНО');
 const ccyOf = (market) => (market === 'crypto' ? 'USDT' : '₽');
 const sgn = (x) => (x > 0 ? '+' : x < 0 ? '−' : '') + nf(Math.abs(x), 0);
+const tagOf = (id) => String(id || '').replace(/-USDT$/i, '').replace(/[^\p{L}\p{N}_]/gu, '_');
+const titled = (name, id) => `${name} (#${tagOf(id)})`;
 const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
 export const REASON_RU = {
@@ -74,7 +76,7 @@ const TRANSITION = { enter: 'Новый в списке', up: '⬆ Повыше�
 function captionOf(n, res, meta, now) {
   const name = meta.name || res.id, ex = meta.exchange || (res.market === 'crypto' ? 'OKX' : 'Мосбиржа');
   const L = [`${HEAD[n.tier]}${n.kind !== 'enter' ? ` · ${TRANSITION[n.kind]}${n.from && n.kind !== 'update' ? `: ${TIERS_RU[n.from]} → ${TIERS_RU[n.tier]}` : ''}` : ''}`,
-    `${name} (${res.id}) · ${dirName(res.dir)} · ${HZ_NAME[res.hz] || res.hz}`, `${ex} · ${quoteLine(res, now)}`, '', ...calcLines(res, meta.calc), '',
+    `${titled(name, res.id)} · ${dirName(res.dir)} · ${HZ_NAME[res.hz] || res.hz}`, `${ex} · ${quoteLine(res, now)}`, '', ...calcLines(res, meta.calc), '',
     `Индикаторы: ${cnt(res)} · балл ${res.techScore}/100 по ${res.coverage} % данных. ${NO_PROB}.`];
   if (res.negatives && res.negatives.length) L.push(`Против: ${res.negatives.slice(0, 2).join('; ')}`);
   if (res.missing && res.missing.length) L.push(`${n.tier === 'WATCH' ? 'До POTENTIAL' : 'До TOP'}: ${res.missing.slice(0, 2).join('; ')}`);
@@ -82,7 +84,7 @@ function captionOf(n, res, meta, now) {
   return cut(L.join('\n'), CAP);
 }
 function detailsOf(n, res, meta, now) {
-  const L = [`${meta.name || res.id} (${res.id}) · ${MARKET_NAME[res.market] || res.market} · ${dirName(res.dir)}`, `Сформировано ${fmtT(n.at)}${n.reason ? ` · ${n.reason}` : ''}`, `Таймфреймы: ${tfLine(meta)}`, '', 'Индикаторы:',
+  const L = [`${titled(meta.name || res.id, res.id)} · ${MARKET_NAME[res.market] || res.market} · ${dirName(res.dir)} · ${HZ_NAME[res.hz] || res.hz}`, `Сформировано ${fmtT(n.at)}${n.reason ? ` · ${n.reason}` : ''}`, `Таймфреймы: ${tfLine(meta)}`, '', 'Индикаторы:',
     ...res.table.map((r) => `${ICON[r.state]} ${r.name} (${r.weight} %) — ${r.reason}`), ''];
   if (n.tier === 'WATCH') L.push(`Причина попадания: ${res.why}`);
   if (n.tier === 'POTENTIAL') L.push('Положительные факторы:', ...(res.positives.length ? res.positives.map((m) => `+ ${m}`) : ['нет']), 'Отрицательные факторы:', ...(res.negatives.length ? res.negatives.map((m) => `− ${m}`) : ['нет']));
@@ -94,15 +96,15 @@ function detailsOf(n, res, meta, now) {
 
 // n: уведомление tierstate; возвращает { caption, details? }. Для отмены и исключения только короткий текст.
 export function format(n, res, meta = {}) {
-  const now = Number.isFinite(meta.now) ? meta.now : Date.now(), name = meta.name || (n.key || '').split(':')[1] || '';
+  const now = Number.isFinite(meta.now) ? meta.now : Date.now(), kid = (n.key || '').split(':')[1] || '', name = titled(meta.name || kid, kid);
   if (n.kind === 'cancel') return { caption: `❌ СИГНАЛ ОТМЕНЁН · ${name} · ${TIERS_RU[n.from] || ''}${meta.prevDir ? ' ' + dirName(meta.prevDir) : ''}\nПричина: ${n.reason}\nУсловия входа по прежнему направлению потеряны. ${fmtT(n.at)}` };
   if (n.kind === 'dropped') return { caption: `⚪ АКТИВ ИСКЛЮЧЁН ИЗ НАБЛЮДЕНИЯ · ${name} (${TIERS_RU[n.from]} → ОТКЛОНЁН)\nПричина: ${n.reason || 'условия отбора больше не выполняются'}\nУсловия входа потеряны. ${fmtT(n.at)}` };
   if (!res || !HEAD[n.tier]) return { caption: `${name}: ${TRANSITION[n.kind] || n.kind} → ${TIERS_RU[n.tier] || n.tier}` };
   return { caption: captionOf(n, res, meta, now), details: detailsOf(n, res, meta, now) };
 }
 
-export function notBought(name, dir, code, text, at) {
-  return `⚠ TOP SIGNAL НЕ КУПЛЕН · ${name} ${dirName(dir)}\nПричина: ${reasonText(code, text)}\nТорговый исполнитель применил свои ограничения; сигнал остаётся в списке. ${fmtT(at)}`;
+export function notBought(name, dir, code, text, at, id = '') {
+  return `⚠ TOP SIGNAL НЕ КУПЛЕН · ${id ? titled(name, id) : name} ${dirName(dir)}\nПричина: ${reasonText(code, text)}\nТорговый исполнитель применил свои ограничения; сигнал остаётся в списке. ${fmtT(at)}`;
 }
 
 // Тестовые примеры: вымышленные данные, настоящие функции отбора и форматирования. Графика у примеров нет: график рисуется только по реальным свечам.
