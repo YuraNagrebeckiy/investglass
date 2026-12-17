@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-17T00:07:59.255Z",
+ "updated": "2026-12-17T05:54:30.594Z",
  "log": [
   "ok okx",
   "ok cbr-key-rate",
@@ -19,24 +19,24 @@
    "TQRD",
    "TQUD"
   ],
-  "board_TQCB": 2672,
+  "board_TQCB": 2666,
   "board_TQOB": 62,
   "board_TQOD": 6,
   "board_TQOE": 0,
   "board_TQOY": 1,
   "board_TQRD": 91,
   "board_TQUD": 0,
-  "bonds": 2832,
+  "bonds": 2826,
   "enriched": {
-   "targets": 1200,
-   "description": 1195,
-   "amortization": 1195
+   "targets": 1099,
+   "description": 1099,
+   "amortization": 1097
   },
   "fx": [
    "USD",
    "EUR",
    "CNY"
   ],
-  "stocks": 39
+  "stocks": 41
  }
 }
