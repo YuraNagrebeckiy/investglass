@@ -13,7 +13,7 @@ test('примеры: три уровня, помечены тестовыми, 
 });
 test('подпись: цена со временем, вход/стоп/цель, сумма, комиссия тарифа, прибыль и убыток, срок', () => {
   const c = flat(ex[2].caption);
-  for (const re of [/🏆 TOP SIGNAL/, /DEMO\) · SHORT · долгосрок/, /Цена 100 ₽ · котировка .* МСК · актуальна/, /Вход 100 · стоп 104 · цель 92/, /Сумма 30 000 ₽ \(середина диапазона 10000–50000\): 300 шт\. на 30 000 ₽/,
+  for (const re of [/🏆 TOP SIGNAL/, /Демо-актив \(#DEMO\) · SHORT · долгосрок/, /Цена 100 ₽ · котировка .* МСК · актуальна/, /Вход 100 · стоп 104 · цель 92/, /Сумма 30 000 ₽ \(середина диапазона 10000–50000\): 300 шт\. на 30 000 ₽/,
     /Комиссия, ВТБ «Мой онлайн» Базовый: 0,28 % на сторону.*\(ставка не подтверждена договором\)/, /Прибыль по цели: \+/, /Убыток по стопу: −\d.* \(−\d/, /Срок: ориентировочно .* \(грубая оценка по ATR, не прогноз\)/, /Вероятность не откалибрована/])
     assert.match(c, re, String(re));
 });
@@ -50,10 +50,16 @@ test('новости: пустые группы подписаны, неизве
 test('лента недоступна: так и сказано, заголовки не выдумываются', () => {
   assert.match(newsLines({ unavailable: true }).join(''), /лента недоступна/);
 });
+test('хештег в названии: тикер без -USDT, без дефисов', () => {
+  const m = format({ kind: 'enter', key: 'crypto:LINK-USDT:short:long', tier: 'TOP', at: NOW }, { ...ex[2].res, id: 'LINK-USDT', market: 'crypto' }, { name: 'LINK', now: NOW });
+  assert.match(m.caption, /\nLINK \(#LINK\) · SHORT/); assert.match(m.details, /^LINK \(#LINK\) · /);
+  assert.match(format({ kind: 'dropped', key: 'stock:PHOR:short:long', from: 'WATCH', at: NOW }, null, { name: 'ФосАгро ао' }).caption, /ФосАгро ао \(#PHOR\)/);
+  assert.match(notBought('ФосАгро ао', 'short', 'no_funds', '', NOW, 'PHOR'), /ФосАгро ао \(#PHOR\) SHORT/);
+});
 test('переходы, отмена и исключение, не куплено', () => {
   const res = ex[2].res;
   assert.match(format({ kind: 'up', key: 'k:A:short:long', tier: 'TOP', from: 'POTENTIAL', at: NOW, reason: 'оценка 70→80' }, res, { name: 'Д', now: NOW }).caption, /⬆ Повышен: POTENTIAL → TOP SIGNAL/);
-  assert.match(format({ kind: 'cancel', key: 'x:X:long:mid', from: 'TOP', at: NOW, reason: 'направление изменилось' }, null, { name: 'X', prevDir: 'long' }).caption, /^❌ СИГНАЛ ОТМЕНЁН · X · TOP SIGNAL LONG/);
+  assert.match(format({ kind: 'cancel', key: 'x:X:long:mid', from: 'TOP', at: NOW, reason: 'направление изменилось' }, null, { name: 'X', prevDir: 'long' }).caption, /^❌ СИГНАЛ ОТМЕНЁН · X \(#X\) · TOP SIGNAL LONG/);
   assert.match(format({ kind: 'dropped', key: 'x:X:long:mid', from: 'WATCH', at: NOW, reason: '' }, null, { name: 'X' }).caption, /АКТИВ ИСКЛЮЧЁН/);
   assert.match(notBought('X', 'long', 'no_funds', '', NOW), /недостаточно средств/);
   assert.equal(reasonText('новый', 'текст'), 'текст'); assert.ok(REASON_RU.chased); assert.equal(fmtT(NOW), '17.12 12:00 МСК');
