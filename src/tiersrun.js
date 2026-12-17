@@ -90,18 +90,20 @@ const fmtX = (tf) => (c) => {
   const d = new Date(c.t > 1e12 ? c.t : c.t * 1000);
   return /^(1d|1w|1M)/.test(String(tf)) ? d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit' }) : d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 };
-// Графики из тех же функций, что рисует карточка приложения, по реальным свечам основного таймфрейма: график идеи со всеми слоями и свечи с RSI и MACD.
+// Графики из тех же функций, что рисует карточка приложения, по реальным свечам основного таймфрейма: график идеи со всеми слоями и свечи с RSI и MACD. Возвращает графики и причину, если их нет.
 function chartsFor(res, byTf, spec, name) {
+  const tf = spec.roles.primary;
   try {
-    const tf = spec.roles.primary, cs = clean(byTf[tf]);
-    if (cs.length < 10) return [];
+    const cs = clean(byTf[tf]);
+    if (cs.length < 10) return { svgs: [], why: `нет свечей ${tf} для графика (получено ${cs.length})` };
     const p = res.plan || {}, dir = res.dir || 'long', xl = fmtX(tf), title = `${name}, ${tf}`;
     const layers = { entry: true, stop: true, tp: true, sr: true, ema: true, swings: true, bos: true, ob: true, fvg: true };
     const one = ideaChart({ candles: cs, dir, entry: p.entry, stop: p.stop, tp: p.tp, sr: levelsFrom(cs), show: 90, offset: 0, ema: [12, 26], xlabel: xl, title: 'График идеи ' + title, layers });
     const levels = res.plan ? [{ v: p.entry, label: 'Вход', color: '#8b949e' }, { v: p.stop, label: 'Стоп', color: '#f85149' }, { v: p.tp, label: 'Цель', color: '#2ea043' }] : [];
     const two = candleChart({ candles: cs, show: 90, ema: [12, 26], levels, rsi: true, macd: true, xlabel: xl, title: 'График ' + title });
-    return [one, two].filter(Boolean);
-  } catch { return []; }
+    const svgs = [one, two].filter(Boolean);
+    return svgs.length ? { svgs, why: '' } : { svgs, why: 'график не нарисовался' };
+  } catch (e) { return { svgs: [], why: 'ошибка рисования: ' + e.message }; }
 }
 
 async function newsOf(c, dir) {
@@ -150,13 +152,15 @@ async function deliver(items) {
     try {
       if (typeof it === 'string') await sendText(it);
       else {
-        let pngs = [];
-        if (it.charts && it.charts.length) { try { pngs = await Promise.all(it.charts.map((c) => svgToPng(c))); } catch { pngs = []; } }
+        let pngs = [], why = it.why || (it.charts && it.charts.length ? '' : 'график не построен');
+        if (it.charts && it.charts.length) { try { pngs = await Promise.all(it.charts.map((c) => svgToPng(c))); } catch (e) { why = 'не удалось собрать картинку: ' + e.message; } }
+        let photoOk = false;
         if (pngs.length) {
-          await sendPhoto(pngs[0], it.caption); await sleep(600);
-          for (const b of pngs.slice(1)) { await sendPhoto(b, ''); await sleep(600); }
-          if (it.details) await sendText(it.details);
-        } else { await sendText(it.caption); if (it.details) { await sleep(600); await sendText(it.details); } }
+          try { await sendPhoto(pngs[0], it.caption); await sleep(600); for (const bl of pngs.slice(1)) { await sendPhoto(bl, ''); await sleep(600); } photoOk = true; }
+          catch (e) { why = 'Telegram не принял картинку: ' + e.message; }
+        }
+        if (!photoOk) await sendText(it.caption + (it.caption.length < 3900 ? `\n\n⚠ График не отправлен: ${why}` : ''));
+        if (it.details) { if (!photoOk) await sleep(600); await sendText(it.details); }
       }
       sent++; await sleep(1100);
     } catch (e) { for (const t of items.slice(i)) q.push({ text: textOf(t), at: Date.now() }); wr('tgt_queue', q.slice(-20)); return { sent, error: e.message }; }
@@ -216,7 +220,7 @@ async function cycle(manual) {
         results.push({ key, res });
         const a = acfg[cls] || {}, reg = c.market === 'crypto' ? {} : moex.registry.get(c.id) || {}, lot = +(reg.lot || reg.lotsize || reg.LOTSIZE) || 1;
         const news = feed ? relatedNews(feed, { id: c.id, name: c.name, market: c.market }, links, { now, full: reg.full }) : { unavailable: true };
-        resBy[key] = { name: c.name, exchange: exchangeOf(c.market), roles: spec.roles, now, news, calc: buildCalc(res, a, feesJson, lot, spec.roles.primary), charts: chartsFor(res, byTf, spec, c.name), res };
+        resBy[key] = { name: c.name, exchange: exchangeOf(c.market), roles: spec.roles, now, news, calc: buildCalc(res, a, feesJson, lot, spec.roles.primary), ...(() => { const ch = chartsFor(res, byTf, spec, c.name); return { charts: ch.svgs, chartWhy: ch.why }; })(), res };
       } catch { failed.add(key); }
     });
     const prev = load(localStorage), prevDir = {};
@@ -225,7 +229,7 @@ async function cycle(manual) {
     save(localStorage, r.state);
     const order = { TOP: 0, POTENTIAL: 1, WATCH: 2 };
     const want = r.notify.filter((n) => o.tiers[n.kind === 'cancel' || n.kind === 'dropped' ? n.from : n.tier]).sort((a, b) => (order[a.tier] ?? 3) - (order[b.tier] ?? 3));
-    const msgs = want.slice(0, o.maxMsgs).map((n) => { const m = resBy[n.key] || {}, out = format(n, m.res || null, { ...m, prevDir: prevDir[n.key], now }); return n.kind === 'cancel' || n.kind === 'dropped' ? out.caption : { ...out, charts: m.charts || [] }; });
+    const msgs = want.slice(0, o.maxMsgs).map((n) => { const m = resBy[n.key] || {}, out = format(n, m.res || null, { ...m, prevDir: prevDir[n.key], now }); return n.kind === 'cancel' || n.kind === 'dropped' ? out.caption : { ...out, charts: m.charts || [], why: m.chartWhy || '' }; });
     const cut = want.length - msgs.length;
     if (cut > 0) msgs.push(`Ещё ${cut} сообщ. об изменении уровней не отправлено из-за лимита ${o.maxMsgs} за проход. Все переходы записаны в историю на странице.`);
     msgs.push(...(await notBoughtMsgs(r.state.items, resBy, acfg, now)));
