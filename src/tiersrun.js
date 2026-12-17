@@ -10,7 +10,13 @@ import { horizonSpec } from './engine/horizons.js';
 import { assess } from './engine/assess.js';
 import { loadCfg, toEngineCfg } from './engine/autocfg.js';
 import { observe, load, save, keyOf, summary, recent, emptyState } from './engine/tierstate.js';
-import { format, notBought, examples, sizeFor } from './engine/tgtiers.js';
+import { format, notBought, examples, buildCalc } from './engine/tgtiers.js';
+import { feeFor } from './engine/tgcalc.js';
+import { relatedNews } from './engine/newsrel.js';
+import { ideaChart } from './engine/ideachart.js';
+import { candleChart } from './engine/svgchart.js';
+import { levelsFrom } from './engine/sr.js';
+import { svgToPng } from './chartimg.js';
 import { validToken, validChat } from './engine/tgmsg.js';
 import { HZ_NAME } from './engine/ideas.js';
 import { fmtT } from './engine/tgtiers.js';
@@ -28,13 +34,30 @@ const NO_MOEX = new Set(['5m', '15m', '30m', '4h']), NO_OKX = new Set(['10m']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stores = {};
 const store = (cls) => (stores[cls] ||= createStore(idbBackend('investglass-sim-' + cls)));
-let busy = false, nextAt = 0, fees = null;
+let busy = false, nextAt = 0, fees = null, feesJson = null;
 
 async function getFees() {
   if (fees) return fees;
-  const j = await fetch('config/fees.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null), b0 = j && j.brokers && j.brokers[0];
-  fees = { crypto: (j && j.crypto && j.crypto.okx && j.crypto.okx.spot && j.crypto.okx.spot.taker) || 0.001, moex: b0 ? b0.brokerRate + b0.exchangeStock : 0.001 };
+  const j = await fetch('config/fees.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null);
+  feesJson = j;
+  fees = { crypto: feeFor('crypto', j).rate, moex: feeFor('stock', j).rate };
   return fees;
+}
+let feedC = null, feedAt = 0, linksC = null;
+async function getFeed() {
+  if (feedC && Date.now() - feedAt < 10 * 60e3) return feedC;
+  try {
+    const c = await fetch('config/sheets.json', { cache: 'no-store' }).then((r) => r.json());
+    const j = await fetch(`${c.url}?a=pub&k=news`, { redirect: 'follow' }).then((r) => r.json());
+    if (!j || !j.ok) throw new Error('лента не ответила');
+    feedC = j.items || []; feedAt = Date.now();
+  } catch { feedC = null; }
+  return feedC;
+}
+async function getLinks() {
+  if (linksC) return linksC;
+  linksC = await fetch('config/links.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => ({ items: {} }));
+  return linksC;
 }
 // Загрузка свечей как в автоторговле (autopanel.js): те же источники и недоступные таймфреймы.
 function loadCandles(c, tf) {
@@ -62,10 +85,29 @@ function collect() {
   }
   return list;
 }
+const clean = (arr) => (arr || []).map((c) => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c })).filter((c) => [c.o, c.h, c.l, c.c].every(Number.isFinite));
+const fmtX = (tf) => (c) => {
+  const d = new Date(c.t > 1e12 ? c.t : c.t * 1000);
+  return /^(1d|1w|1M)/.test(String(tf)) ? d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit' }) : d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+};
+// Графики из тех же функций, что рисует карточка приложения, по реальным свечам основного таймфрейма: график идеи со всеми слоями и свечи с RSI и MACD.
+function chartsFor(res, byTf, spec, name) {
+  try {
+    const tf = spec.roles.primary, cs = clean(byTf[tf]);
+    if (cs.length < 10) return [];
+    const p = res.plan || {}, dir = res.dir || 'long', xl = fmtX(tf), title = `${name}, ${tf}`;
+    const layers = { entry: true, stop: true, tp: true, sr: true, ema: true, swings: true, bos: true, ob: true, fvg: true };
+    const one = ideaChart({ candles: cs, dir, entry: p.entry, stop: p.stop, tp: p.tp, sr: levelsFrom(cs), show: 90, offset: 0, ema: [12, 26], xlabel: xl, title: 'График идеи ' + title, layers });
+    const levels = res.plan ? [{ v: p.entry, label: 'Вход', color: '#8b949e' }, { v: p.stop, label: 'Стоп', color: '#f85149' }, { v: p.tp, label: 'Цель', color: '#2ea043' }] : [];
+    const two = candleChart({ candles: cs, show: 90, ema: [12, 26], levels, rsi: true, macd: true, xlabel: xl, title: 'График ' + title });
+    return [one, two].filter(Boolean);
+  } catch { return []; }
+}
+
 async function newsOf(c, dir) {
   try {
     const m = await import('./newsai.js'), s = m.newsFor(c);
-    if (!s || s.score == null) return null;
+    if (!s || s.score == null || s.gen) return null;
     const ns = await import('./engine/newsscore.js');
     return { verdict: ns.verdict(dir, s.score), items: s.items || [] };
   } catch { return null; }
@@ -75,16 +117,22 @@ async function pool(items, n, fn) {
   await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const it = items[i++]; await fn(it); } }));
 }
 
-async function call(method, params) {
-  const t = tg(), ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 25000);
+async function call(method, params, ms = 25000) {
+  const t = tg(), ctl = new AbortController(), to = setTimeout(() => ctl.abort(), ms);
   try {
-    const r = await fetch(`https://api.telegram.org/bot${t.token.trim()}/${method}`, { method: 'POST', body: new URLSearchParams(params), signal: ctl.signal });
+    const r = await fetch(`https://api.telegram.org/bot${t.token.trim()}/${method}`, { method: 'POST', body: params instanceof FormData ? params : new URLSearchParams(params), signal: ctl.signal });
     const j = await r.json().catch(() => null);
     if (!j || !j.ok) throw new Error((j && j.description) || 'Telegram ответил ошибкой ' + r.status);
     return j.result;
   } catch (e) { throw new Error(e.name === 'AbortError' ? 'Telegram не ответил за 25 с' : e.message === 'Failed to fetch' ? 'api.telegram.org не открывается из этой сети' : e.message); } finally { clearTimeout(to); }
 }
 const sendText = (text) => call('sendMessage', { chat_id: tg().chat.trim(), text, disable_web_page_preview: 'true' });
+function sendPhoto(blob, caption) {
+  const fd = new FormData();
+  fd.append('chat_id', tg().chat.trim()); fd.append('photo', blob, 'chart.png');
+  if (caption) fd.append('caption', caption);
+  return call('sendPhoto', fd, 45000);
+}
 
 // Очередь повторной отправки: сообщение не теряется, если Telegram временно недоступен.
 async function flushQueue() {
@@ -93,11 +141,25 @@ async function flushQueue() {
   wr('tgt_queue', left.slice(-20));
   return left.length;
 }
-async function deliver(texts) {
+const textOf = (it) => (typeof it === 'string' ? it : [it.caption, it.details].filter(Boolean).join('\n\n').slice(0, 4000));
+async function deliver(items) {
   let sent = 0;
   const q = rd('tgt_queue') || [];
-  for (let i = 0; i < texts.length; i++) {
-    try { await sendText(texts[i]); sent++; await sleep(1100); } catch (e) { for (const t of texts.slice(i)) q.push({ text: t, at: Date.now() }); wr('tgt_queue', q.slice(-20)); return { sent, error: e.message }; }
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    try {
+      if (typeof it === 'string') await sendText(it);
+      else {
+        let pngs = [];
+        if (it.charts && it.charts.length) { try { pngs = await Promise.all(it.charts.map((c) => svgToPng(c))); } catch { pngs = []; } }
+        if (pngs.length) {
+          await sendPhoto(pngs[0], it.caption); await sleep(600);
+          for (const b of pngs.slice(1)) { await sendPhoto(b, ''); await sleep(600); }
+          if (it.details) await sendText(it.details);
+        } else { await sendText(it.caption); if (it.details) { await sleep(600); await sendText(it.details); } }
+      }
+      sent++; await sleep(1100);
+    } catch (e) { for (const t of items.slice(i)) q.push({ text: textOf(t), at: Date.now() }); wr('tgt_queue', q.slice(-20)); return { sent, error: e.message }; }
   }
   return { sent, error: null };
 }
@@ -140,7 +202,7 @@ async function cycle(manual) {
     const all = collect().filter((c) => o.hz[c.hz]), cands = all.slice(0, 40), failed = new Set(all.slice(40).map((c) => keyOf(c.market, c.id, c.hz)));
     if (!all.length) { say(false, 'Нет результатов «Общего анализа»: запустите просмотр по выбранным горизонтам.'); return; }
     await flushQueue();
-    const results = [], resBy = {};
+    const feed = await getFeed(), links = await getLinks(), results = [], resBy = {};
     await pool(cands, 3, async (c) => {
       const key = keyOf(c.market, c.id, c.hz), spec = horizonSpec(c.market, c.hz), byTf = {};
       try {
@@ -152,8 +214,9 @@ async function cycle(manual) {
         let res = assess(input, base);
         if (res.dir) { const news = await newsOf(c, res.dir); if (news) res = assess(input, { ...base, news }); }
         results.push({ key, res });
-        const a = acfg[cls] || {};
-        resBy[key] = { name: c.name, exchange: exchangeOf(c.market), roles: spec.roles, now, size: res.plan ? sizeFor({ budget: a.budget, riskPct: a.risk, entry: res.plan.entry, stop: res.plan.stop, min: a.min, max: a.max, fee }) : null, res };
+        const a = acfg[cls] || {}, reg = c.market === 'crypto' ? {} : moex.registry.get(c.id) || {}, lot = +(reg.lot || reg.lotsize || reg.LOTSIZE) || 1;
+        const news = feed ? relatedNews(feed, { id: c.id, name: c.name, market: c.market }, links, { now, full: reg.full }) : { unavailable: true };
+        resBy[key] = { name: c.name, exchange: exchangeOf(c.market), roles: spec.roles, now, news, calc: buildCalc(res, a, feesJson, lot, spec.roles.primary), charts: chartsFor(res, byTf, spec, c.name), res };
       } catch { failed.add(key); }
     });
     const prev = load(localStorage), prevDir = {};
@@ -162,7 +225,7 @@ async function cycle(manual) {
     save(localStorage, r.state);
     const order = { TOP: 0, POTENTIAL: 1, WATCH: 2 };
     const want = r.notify.filter((n) => o.tiers[n.kind === 'cancel' || n.kind === 'dropped' ? n.from : n.tier]).sort((a, b) => (order[a.tier] ?? 3) - (order[b.tier] ?? 3));
-    const msgs = want.slice(0, o.maxMsgs).map((n) => { const m = resBy[n.key] || {}; return format(n, m.res || null, { ...m, prevDir: prevDir[n.key], now }); });
+    const msgs = want.slice(0, o.maxMsgs).map((n) => { const m = resBy[n.key] || {}, out = format(n, m.res || null, { ...m, prevDir: prevDir[n.key], now }); return n.kind === 'cancel' || n.kind === 'dropped' ? out.caption : { ...out, charts: m.charts || [] }; });
     const cut = want.length - msgs.length;
     if (cut > 0) msgs.push(`Ещё ${cut} сообщ. об изменении уровней не отправлено из-за лимита ${o.maxMsgs} за проход. Все переходы записаны в историю на странице.`);
     msgs.push(...(await notBoughtMsgs(r.state.items, resBy, acfg, now)));
@@ -175,7 +238,9 @@ async function cycle(manual) {
 async function sendExamples() {
   if (!ready()) { say(false, 'Сначала заполните токен и чат в блоке «Telegram».'); draw(); return; }
   busy = true; draw();
-  const d = await deliver(examples(Date.now()).map((e) => e.text));
+  await getFees();
+  const a0 = loadCfg(localStorage).moex, a = a0.min || a0.max || a0.budget ? a0 : { min: 10000, max: 50000 };
+  const d = await deliver(examples(Date.now(), feesJson, a).map((e) => ({ caption: e.caption, details: e.details })));
   say(!d.error, d.error ? 'Примеры не отправлены: ' + d.error : 'Отправлено 3 тестовых примера: WATCH, POTENTIAL, TOP SIGNAL.');
   busy = false; draw();
 }
