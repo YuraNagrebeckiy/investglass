@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-17T19:46:58.376Z",
+ "updated": "2026-12-18T00:51:29.267Z",
  "log": [
   "ok okx",
   "ok cbr-key-rate",
@@ -29,8 +29,8 @@
   "bonds": 2833,
   "enriched": {
    "targets": 1200,
-   "description": 1199,
-   "amortization": 1198
+   "description": 1152,
+   "amortization": 1152
   },
   "fx": [
    "USD",
