@@ -1,11 +1,9 @@
 {
- "updated": "2026-12-19T21:23:35.214Z",
+ "updated": "2026-12-20T05:10:12.154Z",
  "log": [
   "ok crypto okx: 25 бумаг, 58 рядов",
-  "ok stocks 40 бумаг, 56 рядов",
-  "funds: закреплённый фонд RU000A101NZ2 не найден среди 242 фондов",
-  "funds: всего 242, в копию 40, из них паев с малым оборотом 2",
-  "ok funds 38 бумаг, 48 рядов",
+  "FAIL stocks: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities.json",
+  "FAIL funds: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities.json",
   "ok metals 4 бумаг, 8 рядов"
  ]
 }

@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-19T21:23:53.609Z",
+ "updated": "2026-12-20T05:11:54.427Z",
  "sources": {
   "crypto": {
    "status": "green",
@@ -10,14 +10,14 @@
   },
   "stocks": {
    "status": "green",
-   "ageHours": 0,
+   "ageHours": 7.8,
    "count": 40,
    "problems": [],
    "restored": false
   },
   "funds": {
    "status": "green",
-   "ageHours": 0,
+   "ageHours": 7.8,
    "count": 38,
    "problems": [],
    "restored": false
