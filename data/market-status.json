@@ -1,11 +1,13 @@
 {
- "updated": "2026-12-20T17:30:55.995Z",
+ "updated": "2026-12-20T23:24:50.537Z",
  "log": [
   "ok crypto okx: 25 бумаг, 58 рядов",
-  "ok stocks 40 бумаг, 56 рядов",
-  "funds: закреплённый фонд RU000A101NZ2 не найден среди 242 фондов",
-  "funds: всего 242, в копию 40, из них паев с малым оборотом 2",
-  "ok funds 38 бумаг, 48 рядов",
-  "ok metals 4 бумаг, 8 рядов"
+  "FAIL stocks: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities.json",
+  "FAIL funds: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities.json",
+  "metals GLDRUB_TOM: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities/GLDRUB_TOM/candles.json",
+  "metals PLDRUB_TOM: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities/PLDRUB_TOM/candles.json",
+  "metals PLTRUB_TOM: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities/PLTRUB_TOM/candles.json",
+  "metals SLVRUB_TOM: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities/SLVRUB_TOM/candles.json",
+  "FAIL metals: получено слишком мало: 0 из 0"
  ]
 }
