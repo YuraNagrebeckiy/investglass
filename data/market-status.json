@@ -1,13 +1,9 @@
 {
- "updated": "2026-12-20T23:24:50.537Z",
+ "updated": "2026-12-21T05:48:51.207Z",
  "log": [
   "ok crypto okx: 25 бумаг, 58 рядов",
   "FAIL stocks: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities.json",
   "FAIL funds: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities.json",
-  "metals GLDRUB_TOM: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities/GLDRUB_TOM/candles.json",
-  "metals PLDRUB_TOM: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities/PLDRUB_TOM/candles.json",
-  "metals PLTRUB_TOM: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities/PLTRUB_TOM/candles.json",
-  "metals SLVRUB_TOM: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities/SLVRUB_TOM/candles.json",
-  "FAIL metals: получено слишком мало: 0 из 0"
+  "ok metals 4 бумаг, 8 рядов"
  ]
 }
