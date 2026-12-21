@@ -2,6 +2,7 @@
 // Включение: проверка настроек и денег в кабинете, заморозка выделенной суммы на счёте брокера, запуск автопроверки и цикла раз в 15 минут (анализ и вход вместе).
 // Выключение: выбор «закрыть всё по текущей цене» или «только остановить входы»; когда позиций нет, резерв возвращается в кабинет с итогом (прибыль или убыток).
 // История: изменения настроек, включение, выключение и перезагрузки пишутся в журнал решений (cfg, run:*); при новом запуске закрытые сделки прошлого запуска уходят в архив, но не теряются.
+// Плечо (только крипта): симуляция бессрочного контракта на изолированной марже (залог, ликвидация, фандинг), см. engine/simulator.js.
 import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
 import { createStore, idbBackend } from './store/simstore.js';
@@ -30,7 +31,8 @@ const clsOf = (m) => (m === 'crypto' ? 'crypto' : 'moex');
 const NO_MOEX = new Set(['5m', '15m', '30m', '4h']), NO_OKX = new Set(['10m']);
 const SPEC_MARKET = { stock: 'stock', fund: 'fund', crypto: 'crypto' };
 const lotOf = (c) => { const s = getSpec(SPEC_MARKET[c.market] || c.market, c.id); return s && s.lot > 0 ? s.lot : 0; };
-const REASON = { stop: 'стоп', tp: 'тейк', stop_gap: 'стоп с гэпом', tp_gap: 'тейк с гэпом', time: 'по времени', manual_close: 'закрыто вручную' };
+const REASON = { stop: 'стоп', tp: 'тейк', stop_gap: 'стоп с гэпом', tp_gap: 'тейк с гэпом', time: 'по времени', manual_close: 'закрыто вручную', liquidation: 'ликвидация', liquidation_gap: 'ликвидация с гэпом' };
+const marginOf = (p) => (p.margin > 0 ? p.margin : p.qty * p.entry);
 
 let cfg = loadCfg(localStorage), run = null, fees = null, detOpen = false, evSeq = 0;
 const stores = {};
@@ -112,8 +114,9 @@ function armWatch() {
   for (const k of HZS) if (w[k]) window.dispatchEvent(new CustomEvent('ig-watch', { detail: { key: k, on: true } }));
 }
 
-// Включение: проверки, заморозка денег в кабинете, автопроверка и цикл.
+// Включение: проверки, заморозка денег в кабинете, автопроверка и цикл. Повторный вызов при уже работающей торговле ничего не запускает второй раз.
 async function startAuto() {
+  if (run) return true;
   readInputs();
   const v = validateCfg(cfg);
   if (!v.ok) { say('Автоторговля не запущена:\n' + v.errors.join('\n')); return false; }
@@ -126,7 +129,7 @@ async function startAuto() {
       if (cfg[c].budget > ca.cash + 1e-9) { say(`${TITLE[c]}: на счёте «${ca.name}» в кабинете свободно ${nf(ca.cash)} ${CAB_LABEL[ca.cur]}. Выделить можно не больше этой суммы.`); return false; }
     }
   }
-  const lines = v.active.map((c) => `${TITLE[c]}: ${frozenOf(st, c) ? 'резерв уже заморожен' : nf(cfg[c].budget) + ' ' + CURRENCY[c] + ' будет заморожено в кабинете'}, вход от ${nf(cfg[c].min)} до ${cfg[c].max > 0 ? nf(cfg[c].max) : 'без ограничения'}, риск ${nf(cfg[c].risk)} %, не более ${cfg[c].maxOpen} позиций`);
+  const lines = v.active.map((c) => `${TITLE[c]}: ${frozenOf(st, c) ? 'резерв уже заморожен' : nf(cfg[c].budget) + ' ' + CURRENCY[c] + ' будет заморожено в кабинете'}, вход от ${nf(cfg[c].min)} до ${cfg[c].max > 0 ? nf(cfg[c].max) : 'без ограничения'}, ${c === 'crypto' && cfg[c].lev > 1 ? 'плечо ×' + cfg[c].lev + ' (залог ' + nf(100 / cfg[c].lev) + ' % от объёма, можно потерять весь залог)' : 'без плеча'}, не более ${cfg[c].maxOpen} позиций`);
   if (!confirm(`Включить виртуальную автоторговлю?\n\n${lines.join('\n')}\nНаправления: ${[cfg.allowLong ? 'Long' : '', cfg.allowShort ? 'Short' : ''].filter(Boolean).join(' и ')}${cfg.strongOnly ? ', только сильные сигналы' : ''}\n\nЗамороженные деньги нельзя потратить в других разделах, пока автоторговля не выключена. Ордера на биржи не отправляются.`)) return false;
   for (const c of v.active) {
     if (frozenOf(cab.read(), c)) continue;
@@ -201,8 +204,8 @@ async function resizeBudget(c, v) {
   snapRun();
 }
 
-// После перезагрузки страницы (iOS выгружает вкладки) торговля возобновляется сама: резерв, позиции и история сохранены, свечи за перерыв обрабатываются по порядку.
-// Если продолжить нельзя, причина показывается и пишется в журнал, а не пропадает молча.
+// После перезагрузки страницы (iOS выгружает вкладки) торговля возобновляется сама, пока галочку не выключат: резерв, позиции и история сохранены, свечи за перерыв обрабатываются по порядку.
+// Если продолжить нельзя, причина показывается и пишется в журнал, а не пропадает молча. Панель перерисовывается, чтобы галочка показывала реальное состояние.
 async function resume() {
   if (run || localStorage.getItem(RUNKEY) !== '1') return;
   let v = validateCfg(cfg);
@@ -211,7 +214,7 @@ async function resume() {
     try { localStorage.removeItem(RUNKEY); } catch { /* нет доступа */ }
     await logEvent(CLS.filter((c) => cfg[c].on), 'run:off', 'Не продолжена после перезагрузки: ' + why);
     notify('Автоторговля не продолжена', why + ' История и позиции сохранены, включите автоторговлю заново.', 'reversal');
-    paint();
+    { const b = $('apBox'); if (b) build(b); else paint(); }
   };
   if (!v.ok) return stop('настройки не проходят проверку (' + v.errors[0] + ').');
   try {
@@ -224,7 +227,8 @@ async function resume() {
   }
   const alive = +localStorage.getItem(ALIVE) || 0, gap = alive ? Date.now() - alive : 0;
   run = { timer: null, busy: false, memo: new Map(), last: null, next: Date.now(), scanAt: null };
-  armWatch(); snapRun(); hold(true); beat(); cycle(); paint();
+  armWatch(); snapRun(); hold(true); beat(); cycle();
+  { const b = $('apBox'); if (b) build(b); else paint(); }
   const t = gap > 120e3 ? `Страница не работала ${gapText(gap)}. Позиции догоняются по свечам за это время: стопы и тейки учтены.` : 'Страница перезагрузилась, торговля продолжена.';
   await logEvent(v.active, 'run:resume', t);
   notify('Автоторговля продолжена', t + ' Резерв, позиции и история сохранены.', 'deal');
@@ -235,7 +239,7 @@ function readInputs() {
   const num = (id) => { const e = $(id), v = e ? parseFloat(String(e.value).replace(',', '.')) : NaN; return Number.isFinite(v) ? v : 0; };
   if (!$('apOn_crypto') || !$('apOn_moex')) return;
   const prev = JSON.parse(JSON.stringify(cfg)), next = JSON.parse(JSON.stringify(cfg));
-  for (const c of CLS) next[c] = { on: $('apOn_' + c).checked, budget: num('apBud_' + c), min: num('apMin_' + c), max: num('apMax_' + c), risk: num('apRisk_' + c), maxOpen: Math.round(num('apMo_' + c)), brokerId: ($('apBr_' + c) && $('apBr_' + c).value) || '' };
+  for (const c of CLS) next[c] = { on: $('apOn_' + c).checked, budget: num('apBud_' + c), min: num('apMin_' + c), max: num('apMax_' + c), risk: num('apRisk_' + c), maxOpen: Math.round(num('apMo_' + c)), lev: c === 'crypto' ? Math.max(1, Math.round(num('apLev_crypto')) || 1) : 1, brokerId: ($('apBr_' + c) && $('apBr_' + c).value) || '' };
   next.allowLong = $('apLong').checked; next.allowShort = $('apShort').checked; next.strongOnly = $('apStrong').checked; next.minStrength = num('apStr');
   if (run) {
     const v = validateCfg(next);
@@ -254,7 +258,7 @@ function block(c) {
   const a = cfg[c], bs = brokersOf(cab.read(), c), lock = !!run || !!frozenOf(cab.read(), c), none = false;
   const pick = c === 'moex' ? `<label style="display:flex;flex-direction:column;font-size:12px;gap:2px">Брокер<select id="apBr_moex"${lock ? ' disabled' : ''}>${bs.length ? bs.map((b) => `<option value="${esc(b.brokerId)}"${b.brokerId === a.brokerId ? ' selected' : ''}>${esc(b.name)}</option>`).join('') : '<option value="">нет брокеров</option>'}</select></label>` : '';
   return `<fieldset style="border:1px solid var(--field-b);border-radius:12px;margin:6px 0;padding:8px"><legend><label class="chk"><input type="checkbox" id="apOn_${c}"${a.on ? ' checked' : ''}${lock ? ' disabled' : ''}> <b>${TITLE[c]}</b> (${CURRENCY[c]})</label></legend>
-  <div style="display:flex;flex-wrap:wrap;gap:8px">${pick}${fld('apBud_' + c, 'Выделить', a.budget, none)}${fld('apMin_' + c, 'Сумма входа от', a.min, none)}${fld('apMax_' + c, 'до (0: без предела)', a.max, none)}${fld('apRisk_' + c, 'Риск для R, % (на сумму не влияет)', a.risk, none)}${fld('apMo_' + c, 'Макс. позиций', a.maxOpen, none, 1)}</div>
+  <div style="display:flex;flex-wrap:wrap;gap:8px">${pick}${fld('apBud_' + c, 'Выделить', a.budget, none)}${fld('apMin_' + c, 'Сумма входа от', a.min, none)}${fld('apMax_' + c, 'до (0: без предела)', a.max, none)}${fld('apRisk_' + c, 'Риск для R, % (на сумму не влияет)', a.risk, none)}${fld('apMo_' + c, 'Макс. позиций', a.maxOpen, none, 1)}${c === 'crypto' ? fld('apLev_crypto', 'Плечо ×', a.lev, none, 1) : ''}</div>
   <div id="apCab_${c}" class="hint" style="margin-top:4px"></div></fieldset>`;
 }
 
@@ -265,7 +269,7 @@ function build(box) {
   <details id="apDet"${detOpen ? ' open' : ''}><summary><b>Настройки автоторговли</b></summary>
   ${block('crypto')}${block('moex')}
   <div style="display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;margin:6px 0"><label class="chk"><input type="checkbox" id="apLong"${cfg.allowLong ? ' checked' : ''}> Long</label><label class="chk"><input type="checkbox" id="apShort"${cfg.allowShort ? ' checked' : ''}> Short</label><label class="chk"><input type="checkbox" id="apStrong"${cfg.strongOnly ? ' checked' : ''}> Только сильные</label>${fld('apStr', 'Мин. сила, 0–100', cfg.minStrength, false, 1)}</div>
-  <p class="hint">Выделенная сумма замораживается в кабинете; её можно менять и во время работы: увеличить на свободные деньги кабинета, уменьшить на свободные для входов. Сумма каждой сделки: свободные деньги делятся на свободные места («Макс. позиций»), результат ограничивается диапазоном «от — до», покупается целое число лотов; если лот дороже доли, берётся один лот и вход не пропускается. Остальные настройки применяются со следующего прохода, а каждое изменение записывается в журнал. Если страница закрылась или перезагрузилась, торговля продолжится сама при следующем открытии: позиции, резерв и история сохранены, свечи за перерыв обрабатываются по порядку. Пока страница закрыта, она не работает.</p></details>
+  <p class="hint">Выделенная сумма замораживается в кабинете; её можно менять и во время работы: увеличить на свободные деньги кабинета, уменьшить на свободные для входов. Сумма каждой сделки: свободные деньги делятся на свободные места («Макс. позиций»), результат ограничивается диапазоном «от — до», покупается целое число лотов; если лот дороже доли, берётся один лот и вход не пропускается. Плечо (только крипта) работает как бессрочный контракт на бирже с изолированной маржой: залог = объём / плечо, комиссия берётся с объёма, при ликвидации теряется весь залог, каждые 8 часов начисляется фандинг. Остальные настройки применяются со следующего прохода, а каждое изменение записывается в журнал. Если страница закрылась или перезагрузилась, торговля продолжится сама при следующем открытии: позиции, резерв и история сохранены, свечи за перерыв обрабатываются по порядку. Пока страница закрыта, она не работает.</p></details>
   <div id="apPos"></div><div id="apLog"></div>
   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="mini" id="apRel" hidden>Закрыть позиции и вернуть деньги в кабинет</button><button class="mini" id="apAll">Весь журнал</button><button class="mini" id="apDl">Скачать копию (JSON)</button></div><div id="apFull"></div></div>`;
   $('apDet').ontoggle = (e) => { detOpen = e.target.open; };
@@ -285,7 +289,7 @@ function build(box) {
   paint();
 }
 
-// Деньги по каждому счёту: брокер из кабинета, заморожено, выделено, лимит сейчас, куплено за всё время, в сделках, свободно, комиссии, заработано; открытые позиции с временем и плюсом или минусом.
+// Деньги по каждому счёту: брокер из кабинета, заморожено, выделено, лимит сейчас, куплено за всё время, в сделках (залог и объём), свободно, комиссии, заработано; открытые позиции с временем, плюсом или минусом и ценой ликвидации.
 async function paint() {
   const box = $('apBox');
   if (!box) return;
@@ -300,11 +304,11 @@ async function paint() {
       if (el) el.textContent = ca ? `Кабинет, «${ca.name}»: вам доступно ${nf(ca.cash)} ${CAB_LABEL[ca.cur]}${fz ? `; заморожено ${nf(fz.margin)}` : ''}. Выделить можно не больше доступной суммы.` : `Кабинет: ${c === 'crypto' ? 'брокер по крипте' : 'брокер Мосбиржи'} не добавлен.`;
       if (fz) anyFrozen = true;
       if (fz && acc) {
-        const invested = open.reduce((a, p) => a + p.qty * p.entry, 0), limit = acc.cash + invested, tax = c === 'moex' ? Math.max(0, acc.realized) * TAX_RATE : 0, cur = CURRENCY[c];
+        const invested = open.reduce((a, p) => a + marginOf(p), 0), volume = open.reduce((a, p) => a + p.qty * p.entry, 0), limit = acc.cash + invested, tax = c === 'moex' ? Math.max(0, acc.realized) * TAX_RATE : 0, cur = CURRENCY[c];
         const unreal = open.reduce((a, p) => { const m = markPnl(p, mk.get(p.id) && mk.get(p.id).price); return a + (m ? m.abs : 0); }, 0), total = acc.realized + unreal;
-        accHtml += `<div class="hint"><b>${TITLE[c]}</b>, брокер в кабинете «${esc(fz.name)}»: заморожено ${nf(fz.margin)} ${cur}${ca ? `, вам доступно ${nf(ca.cash)}` : ''}.<br>Выделено ${nf(acc.budget)} ${cur}, лимит сейчас <b>${nf(limit)}</b>. Куплено за всё время ${nf(tot.bought)} (${tot.count} сделок), сейчас в сделках ${nf(invested)} (${open.length} из ${cfg[c].maxOpen} мест), осталось свободно <b>${nf(acc.cash)}</b>.<br>Комиссии −${nf(acc.fees)}; заработано по закрытым <b class="${acc.realized >= 0 ? 'good' : 'bad'}">${sg(acc.realized)}</b>${open.length ? `, по открытым сейчас <b class="${unreal >= 0 ? 'good' : 'bad'}">${sg(unreal)}</b>, всего <b class="${total >= 0 ? 'good' : 'bad'}">${sg(total)}</b>` : ''} ${cur}${tax ? `; налог по модели −${nf(tax)}` : ''}.</div>`;
+        accHtml += `<div class="hint"><b>${TITLE[c]}</b>, брокер в кабинете «${esc(fz.name)}»: заморожено ${nf(fz.margin)} ${cur}${ca ? `, вам доступно ${nf(ca.cash)}` : ''}.<br>Выделено ${nf(acc.budget)} ${cur}, лимит сейчас <b>${nf(limit)}</b>. Куплено за всё время ${nf(tot.bought)} (${tot.count} сделок), сейчас в сделках ${nf(invested)}${volume > invested + 0.005 ? ' залога, объём позиций ' + nf(volume) : ''} (${open.length} из ${cfg[c].maxOpen} мест), осталось свободно <b>${nf(acc.cash)}</b>.<br>Комиссии −${nf(acc.fees)}; заработано по закрытым <b class="${acc.realized >= 0 ? 'good' : 'bad'}">${sg(acc.realized)}</b>${open.length ? `, по открытым сейчас <b class="${unreal >= 0 ? 'good' : 'bad'}">${sg(unreal)}</b>, всего <b class="${total >= 0 ? 'good' : 'bad'}">${sg(total)}</b>` : ''} ${cur}${tax ? `; налог по модели −${nf(tax)}` : ''}.</div>`;
       }
-      if (open.length) posHtml += `<h4 style="margin:8px 0 4px">${TITLE[c]}: открытые автоматические сделки</h4><div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Открыта</th><th>Вход</th><th>В сделке</th><th>Сейчас</th><th>Плюс или минус</th><th>Стоп</th><th>Тейк</th><th></th></tr>${open.map((p) => { const mm = mk.get(p.id), m = markPnl(p, mm && mm.price), cl = m ? (m.abs >= 0 ? 'good' : 'bad') : ''; return `<tr><td>${esc(p.name)} <span class="tag">авто</span></td><td>${p.dir === 'long' ? 'Long' : 'Short'}</td><td>${new Date((p.openedAt || p.fillT || 0) * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</td><td>${nf(p.entry, 6)}</td><td>${nf(p.qty * p.entry)} ${CURRENCY[c]}</td><td>${mm ? nf(mm.price, 6) : '—'}</td><td>${m ? `<b class="${cl}">${sg(m.abs)}</b> <small>${m.pct == null ? '' : sg(m.pct) + ' %'}</small>` : '—'}</td><td>${nf(p.stop, 6)}</td><td>${nf(p.tp, 6)}</td><td>${p.status === 'review' ? 'проверить' : ''}</td></tr>`; }).join('')}</table></div>`;
+      if (open.length) posHtml += `<h4 style="margin:8px 0 4px">${TITLE[c]}: открытые автоматические сделки</h4><div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Открыта</th><th>Вход</th><th>В сделке</th><th>Сейчас</th><th>Плюс или минус</th><th>Стоп</th><th>Тейк</th><th>Ликвидация</th><th></th></tr>${open.map((p) => { const mm = mk.get(p.id), m = markPnl(p, mm && mm.price), cl = m ? (m.abs >= 0 ? 'good' : 'bad') : ''; return `<tr><td>${esc(p.name)} <span class="tag">авто</span></td><td>${p.dir === 'long' ? 'Long' : 'Short'}${p.lev > 1 ? ' ×' + p.lev : ''}</td><td>${new Date((p.openedAt || p.fillT || 0) * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</td><td>${nf(p.entry, 6)}</td><td>${nf(marginOf(p))} ${CURRENCY[c]}${p.lev > 1 ? ' <small>объём ' + nf(p.qty * p.entry) + '</small>' : ''}</td><td>${mm ? nf(mm.price, 6) : '—'}</td><td>${m ? `<b class="${cl}">${sg(m.abs)}</b> <small>${m.pct == null ? '' : sg(m.pct) + ' %'}</small>` : '—'}</td><td>${nf(p.stop, 6)}</td><td>${nf(p.tp, 6)}</td><td>${p.liq ? nf(p.liq, 6) + ' <small>' + sg((p.liq / p.entry - 1) * 100) + ' %</small>' + (p.liqBeforeStop ? ' <b class="bad">раньше стопа</b>' : '') : '—'}</td><td>${p.status === 'review' ? 'проверить' : ''}</td></tr>`; }).join('')}</table></div>`;
       const ds = await s.listDecisions(8);
       if (ds.length) logHtml += `<div class="hint" style="margin-top:6px"><b>${TITLE[c]}, последние решения:</b><br>${ds.map((d) => `${hm(d.at)} ${esc(kind(d))} ${esc(String(d.key || '').split(':')[1] || '')} ${esc(detail(d))}`).join('<br>')}</div>`;
     } catch { /* хранилище недоступно */ }
