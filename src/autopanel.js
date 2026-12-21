@@ -17,6 +17,8 @@ import { store as cab } from './ledgerstore.js';
 import { cabinetAccount, brokersOf, freezeFunds, thawFunds, frozenOf, resizeFreeze, CAB_LABEL } from './engine/cabinetlink.js';
 import { lastLife } from './lifelog.js';
 import { diffCfg, gapText, archivePositions, accSummary } from './engine/autohistory.js';
+import { markPnl, totals } from './engine/autosize.js';
+import { getSpec } from './engine/specs.js';
 
 const EVERY = 15 * 60e3, CLS = ['crypto', 'moex'], RUNKEY = 'ig_autotrade_run', ALIVE = 'ig_autotrade_alive', SNAP = 'ig_autotrade_cfg_run', TAX_RATE = 0.13;
 const $ = (id) => document.getElementById(id);
@@ -26,6 +28,8 @@ const sg = (x) => (x > 0 ? '+' : x < 0 ? '−' : '') + nf(Math.abs(x));
 const hm = (t) => new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 const clsOf = (m) => (m === 'crypto' ? 'crypto' : 'moex');
 const NO_MOEX = new Set(['5m', '15m', '30m', '4h']), NO_OKX = new Set(['10m']);
+const SPEC_MARKET = { stock: 'stock', fund: 'fund', crypto: 'crypto' };
+const lotOf = (c) => { const s = getSpec(SPEC_MARKET[c.market] || c.market, c.id); return s && s.lot > 0 ? s.lot : 0; };
 const REASON = { stop: 'стоп', tp: 'тейк', stop_gap: 'стоп с гэпом', tp_gap: 'тейк с гэпом', time: 'по времени', manual_close: 'закрыто вручную' };
 
 let cfg = loadCfg(localStorage), run = null, fees = null, detOpen = false, evSeq = 0;
@@ -74,7 +78,7 @@ async function cycle() {
   try {
     const f = await getFees(), { list, at } = collect(), accounts = {};
     me.scanAt = at;
-    for (const cls of CLS) if (cfg[cls].on) accounts[cls] = { store: store(cls), enabled: true, cfg: toEngineCfg(cfg, cls, f[cls]) };
+    for (const cls of CLS) if (cfg[cls].on) accounts[cls] = { store: store(cls), enabled: true, cfg: { ...toEngineCfg(cfg, cls, f[cls]), sizing: 'slots' } };
     const analyze = async (c) => {
       const spec = horizonSpec(c.market, c.hz), byTf = {};
       for (const tf of spec.tfs) { try { byTf[tf] = await loadCandles(c, tf); } catch { /* таймфрейма нет: ядро отметит ограничение данных */ } }
@@ -85,9 +89,10 @@ async function cycle() {
       const byTf = cache.get(c) || {}, r = an.spec.roles, cs = (byTf[r.entry] && byTf[r.entry].length ? byTf[r.entry] : byTf[r.primary]) || [];
       return cs.length ? cs[cs.length - 1].c : NaN;
     };
-    const loadTrack = async (p) => closedOnly(await loadCandles({ market: p.market, id: p.symbol }, p.tf), p.tf, Date.now()).candles;
-    const out = await runCycle({ now: Date.now(), accounts, candidates: list, analyze, priceOf, loadTrack, memo: me.memo, maxCandidates: 40, maxNew: 5 });
-    for (const s of out.skipped.filter((x) => ['cash_below_min', 'no_budget', 'size_below_min'].includes(x.reason)).slice(0, 2)) notify('Автоторговля: не хватает выделенных денег', `${s.id}: ${s.text}`, 'reversal');
+    const marks = (me.marks ||= new Map());
+    const loadTrack = async (p) => { const cs = closedOnly(await loadCandles({ market: p.market, id: p.symbol }, p.tf), p.tf, Date.now()).candles; if (cs && cs.length) marks.set(p.id, { price: cs[cs.length - 1].c, t: cs[cs.length - 1].t }); return cs; };
+    const out = await runCycle({ now: Date.now(), accounts, candidates: list, analyze, priceOf, loadTrack, lotOf, memo: me.memo, maxCandidates: 40, maxNew: 5 });
+    for (const s of out.skipped.filter((x) => ['cash_below_min', 'no_budget', 'size_below_min', 'lot_above_max'].includes(x.reason)).slice(0, 2)) notify('Автоторговля: не хватает выделенных денег', `${s.id}: ${s.text}`, 'reversal');
     for (const o of out.opened) notify('Автоторговля: вход', `${o.id} ${o.dir === 'long' ? 'Long' : 'Short'}: в сделку ${nf(o.qty * o.entry)} по ${nf(o.entry, 6)} (виртуально)`, 'deal');
     for (const e of out.events) if (REASON[e.type]) notify('Автоторговля: выход', `${e.id.split(':')[1] || e.id}: ${REASON[e.type]}`, e.type.startsWith('tp') ? 'deal' : 'reversal');
     me.last = { at: Date.now(), candidates: list.length, checked: out.checked, opened: out.opened.length, closed: out.events.filter((e) => REASON[e.type]).length, errors: out.errors };
@@ -249,7 +254,7 @@ function block(c) {
   const a = cfg[c], bs = brokersOf(cab.read(), c), lock = !!run || !!frozenOf(cab.read(), c), none = false;
   const pick = c === 'moex' ? `<label style="display:flex;flex-direction:column;font-size:12px;gap:2px">Брокер<select id="apBr_moex"${lock ? ' disabled' : ''}>${bs.length ? bs.map((b) => `<option value="${esc(b.brokerId)}"${b.brokerId === a.brokerId ? ' selected' : ''}>${esc(b.name)}</option>`).join('') : '<option value="">нет брокеров</option>'}</select></label>` : '';
   return `<fieldset style="border:1px solid var(--field-b);border-radius:12px;margin:6px 0;padding:8px"><legend><label class="chk"><input type="checkbox" id="apOn_${c}"${a.on ? ' checked' : ''}${lock ? ' disabled' : ''}> <b>${TITLE[c]}</b> (${CURRENCY[c]})</label></legend>
-  <div style="display:flex;flex-wrap:wrap;gap:8px">${pick}${fld('apBud_' + c, 'Выделить', a.budget, none)}${fld('apMin_' + c, 'Сумма входа от', a.min, none)}${fld('apMax_' + c, 'до (0: без предела)', a.max, none)}${fld('apRisk_' + c, 'Риск на сделку, %', a.risk, none)}${fld('apMo_' + c, 'Макс. позиций', a.maxOpen, none, 1)}</div>
+  <div style="display:flex;flex-wrap:wrap;gap:8px">${pick}${fld('apBud_' + c, 'Выделить', a.budget, none)}${fld('apMin_' + c, 'Сумма входа от', a.min, none)}${fld('apMax_' + c, 'до (0: без предела)', a.max, none)}${fld('apRisk_' + c, 'Риск для R, % (на сумму не влияет)', a.risk, none)}${fld('apMo_' + c, 'Макс. позиций', a.maxOpen, none, 1)}</div>
   <div id="apCab_${c}" class="hint" style="margin-top:4px"></div></fieldset>`;
 }
 
@@ -260,7 +265,7 @@ function build(box) {
   <details id="apDet"${detOpen ? ' open' : ''}><summary><b>Настройки автоторговли</b></summary>
   ${block('crypto')}${block('moex')}
   <div style="display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;margin:6px 0"><label class="chk"><input type="checkbox" id="apLong"${cfg.allowLong ? ' checked' : ''}> Long</label><label class="chk"><input type="checkbox" id="apShort"${cfg.allowShort ? ' checked' : ''}> Short</label><label class="chk"><input type="checkbox" id="apStrong"${cfg.strongOnly ? ' checked' : ''}> Только сильные</label>${fld('apStr', 'Мин. сила, 0–100', cfg.minStrength, false, 1)}</div>
-  <p class="hint">Выделенная сумма замораживается в кабинете; её можно менять и во время работы: увеличить на свободные деньги кабинета, уменьшить на свободные для входов. Остальные настройки применяются со следующего прохода, а каждое изменение записывается в журнал. Если страница закрылась или перезагрузилась, торговля продолжится сама при следующем открытии: позиции, резерв и история сохранены, свечи за перерыв обрабатываются по порядку. Пока страница закрыта, она не работает.</p></details>
+  <p class="hint">Выделенная сумма замораживается в кабинете; её можно менять и во время работы: увеличить на свободные деньги кабинета, уменьшить на свободные для входов. Сумма каждой сделки: свободные деньги делятся на свободные места («Макс. позиций»), результат ограничивается диапазоном «от — до», покупается целое число лотов; если лот дороже доли, берётся один лот и вход не пропускается. Остальные настройки применяются со следующего прохода, а каждое изменение записывается в журнал. Если страница закрылась или перезагрузилась, торговля продолжится сама при следующем открытии: позиции, резерв и история сохранены, свечи за перерыв обрабатываются по порядку. Пока страница закрыта, она не работает.</p></details>
   <div id="apPos"></div><div id="apLog"></div>
   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="mini" id="apRel" hidden>Закрыть позиции и вернуть деньги в кабинет</button><button class="mini" id="apAll">Весь журнал</button><button class="mini" id="apDl">Скачать копию (JSON)</button></div><div id="apFull"></div></div>`;
   $('apDet').ontoggle = (e) => { detOpen = e.target.open; };
@@ -280,7 +285,7 @@ function build(box) {
   paint();
 }
 
-// Деньги по каждому счёту: выделено, лимит сейчас (с учётом результата, комиссий и налога по модели), в сделках, свободно для входов, заморожено, доступно вам.
+// Деньги по каждому счёту: брокер из кабинета, заморожено, выделено, лимит сейчас, куплено за всё время, в сделках, свободно, комиссии, заработано; открытые позиции с временем и плюсом или минусом.
 async function paint() {
   const box = $('apBox');
   if (!box) return;
@@ -290,15 +295,16 @@ async function paint() {
   let accHtml = '', posHtml = '', logHtml = '', anyFrozen = false;
   for (const c of CLS) {
     try {
-      const s = store(c), ca = cabinetAccount(cab.read(), c, cfg[c].brokerId), fz = frozenOf(cab.read(), c), acc = await s.getAccount(), open = await openOf(c);
+      const s = store(c), ca = cabinetAccount(cab.read(), c, cfg[c].brokerId), fz = frozenOf(cab.read(), c), acc = await s.getAccount(), open = await openOf(c), all = await s.listPositions(), tot = totals(all), mk = (run && run.marks) || new Map();
       const el = $('apCab_' + c);
       if (el) el.textContent = ca ? `Кабинет, «${ca.name}»: вам доступно ${nf(ca.cash)} ${CAB_LABEL[ca.cur]}${fz ? `; заморожено ${nf(fz.margin)}` : ''}. Выделить можно не больше доступной суммы.` : `Кабинет: ${c === 'crypto' ? 'брокер по крипте' : 'брокер Мосбиржи'} не добавлен.`;
       if (fz) anyFrozen = true;
       if (fz && acc) {
         const invested = open.reduce((a, p) => a + p.qty * p.entry, 0), limit = acc.cash + invested, tax = c === 'moex' ? Math.max(0, acc.realized) * TAX_RATE : 0, cur = CURRENCY[c];
-        accHtml += `<div class="hint"><b>${TITLE[c]}:</b> выделено ${nf(acc.budget)} ${cur}, лимит сейчас <b>${nf(limit)}</b> (результат ${sg(acc.realized)}, комиссии −${nf(acc.fees)}${tax ? `, налог по модели −${nf(tax)}` : ''}). В сделках ${nf(invested)} (${open.length} поз.), свободно для входов <b>${nf(acc.cash)}</b>. Заморожено в кабинете ${nf(fz.margin)}${ca ? `, вам доступно ${nf(ca.cash)}` : ''}.</div>`;
+        const unreal = open.reduce((a, p) => { const m = markPnl(p, mk.get(p.id) && mk.get(p.id).price); return a + (m ? m.abs : 0); }, 0), total = acc.realized + unreal;
+        accHtml += `<div class="hint"><b>${TITLE[c]}</b>, брокер в кабинете «${esc(fz.name)}»: заморожено ${nf(fz.margin)} ${cur}${ca ? `, вам доступно ${nf(ca.cash)}` : ''}.<br>Выделено ${nf(acc.budget)} ${cur}, лимит сейчас <b>${nf(limit)}</b>. Куплено за всё время ${nf(tot.bought)} (${tot.count} сделок), сейчас в сделках ${nf(invested)} (${open.length} из ${cfg[c].maxOpen} мест), осталось свободно <b>${nf(acc.cash)}</b>.<br>Комиссии −${nf(acc.fees)}; заработано по закрытым <b class="${acc.realized >= 0 ? 'good' : 'bad'}">${sg(acc.realized)}</b>${open.length ? `, по открытым сейчас <b class="${unreal >= 0 ? 'good' : 'bad'}">${sg(unreal)}</b>, всего <b class="${total >= 0 ? 'good' : 'bad'}">${sg(total)}</b>` : ''} ${cur}${tax ? `; налог по модели −${nf(tax)}` : ''}.</div>`;
       }
-      if (open.length) posHtml += `<h4 style="margin:8px 0 4px">${TITLE[c]}: открытые автоматические сделки</h4><div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Вход</th><th>В сделке</th><th>Стоп</th><th>Тейк</th><th></th></tr>${open.map((p) => `<tr><td>${esc(p.name)} <span class="tag">авто</span></td><td>${p.dir === 'long' ? 'Long' : 'Short'}</td><td>${nf(p.entry, 6)}</td><td>${nf(p.qty * p.entry)}</td><td>${nf(p.stop, 6)}</td><td>${nf(p.tp, 6)}</td><td>${p.status === 'review' ? 'проверить' : ''}</td></tr>`).join('')}</table></div>`;
+      if (open.length) posHtml += `<h4 style="margin:8px 0 4px">${TITLE[c]}: открытые автоматические сделки</h4><div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Открыта</th><th>Вход</th><th>В сделке</th><th>Сейчас</th><th>Плюс или минус</th><th>Стоп</th><th>Тейк</th><th></th></tr>${open.map((p) => { const mm = mk.get(p.id), m = markPnl(p, mm && mm.price), cl = m ? (m.abs >= 0 ? 'good' : 'bad') : ''; return `<tr><td>${esc(p.name)} <span class="tag">авто</span></td><td>${p.dir === 'long' ? 'Long' : 'Short'}</td><td>${new Date((p.openedAt || p.fillT || 0) * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</td><td>${nf(p.entry, 6)}</td><td>${nf(p.qty * p.entry)} ${CURRENCY[c]}</td><td>${mm ? nf(mm.price, 6) : '—'}</td><td>${m ? `<b class="${cl}">${sg(m.abs)}</b> <small>${m.pct == null ? '' : sg(m.pct) + ' %'}</small>` : '—'}</td><td>${nf(p.stop, 6)}</td><td>${nf(p.tp, 6)}</td><td>${p.status === 'review' ? 'проверить' : ''}</td></tr>`; }).join('')}</table></div>`;
       const ds = await s.listDecisions(8);
       if (ds.length) logHtml += `<div class="hint" style="margin-top:6px"><b>${TITLE[c]}, последние решения:</b><br>${ds.map((d) => `${hm(d.at)} ${esc(kind(d))} ${esc(String(d.key || '').split(':')[1] || '')} ${esc(detail(d))}`).join('<br>')}</div>`;
     } catch { /* хранилище недоступно */ }
