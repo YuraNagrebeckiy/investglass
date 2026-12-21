@@ -1,6 +1,7 @@
 // Автоторговля внутри окна «Общий анализ»: одна галочка рядом с автопроверкой и все настройки в одном месте. Торговля виртуальная.
 // Включение: проверка настроек и денег в кабинете, заморозка выделенной суммы на счёте брокера, запуск автопроверки и цикла раз в 15 минут (анализ и вход вместе).
 // Выключение: выбор «закрыть всё по текущей цене» или «только остановить входы»; когда позиций нет, резерв возвращается в кабинет с итогом (прибыль или убыток).
+// История: изменения настроек, включение, выключение и перезагрузки пишутся в журнал решений (cfg, run:*); при новом запуске закрытые сделки прошлого запуска уходят в архив, но не теряются.
 import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
 import { createStore, idbBackend } from './store/simstore.js';
@@ -15,8 +16,9 @@ import { notify } from './alerts.js';
 import { store as cab } from './ledgerstore.js';
 import { cabinetAccount, brokersOf, freezeFunds, thawFunds, frozenOf, resizeFreeze, CAB_LABEL } from './engine/cabinetlink.js';
 import { lastLife } from './lifelog.js';
+import { diffCfg, gapText, archivePositions, accSummary } from './engine/autohistory.js';
 
-const EVERY = 15 * 60e3, CLS = ['crypto', 'moex'], RUNKEY = 'ig_autotrade_run', TAX_RATE = 0.13;
+const EVERY = 15 * 60e3, CLS = ['crypto', 'moex'], RUNKEY = 'ig_autotrade_run', ALIVE = 'ig_autotrade_alive', SNAP = 'ig_autotrade_cfg_run', TAX_RATE = 0.13;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const nf = (x, d = 2) => (Number.isFinite(x) ? new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(x) : '—');
@@ -26,11 +28,19 @@ const clsOf = (m) => (m === 'crypto' ? 'crypto' : 'moex');
 const NO_MOEX = new Set(['5m', '15m', '30m', '4h']), NO_OKX = new Set(['10m']);
 const REASON = { stop: 'стоп', tp: 'тейк', stop_gap: 'стоп с гэпом', tp_gap: 'тейк с гэпом', time: 'по времени', manual_close: 'закрыто вручную' };
 
-let cfg = loadCfg(localStorage), run = null, fees = null, detOpen = false;
+let cfg = loadCfg(localStorage), run = null, fees = null, detOpen = false, evSeq = 0;
 const stores = {};
 const store = (cls) => (stores[cls] ||= createStore(idbBackend('investglass-sim-' + cls)));
 const hold = (on) => import('./wakelock.js').then((m) => m.hold('autotrade', on)).catch(() => {});
 const openOf = async (cls) => (await store(cls).listPositions()).filter((p) => p.status !== 'closed');
+const beat = () => { try { localStorage.setItem(ALIVE, String(Date.now())); } catch { /* нет места */ } };
+const snapRun = () => { try { localStorage.setItem(SNAP, JSON.stringify(cfg)); } catch { /* нет места */ } };
+const readSnap = () => { try { return loadCfg({ getItem: () => localStorage.getItem(SNAP) }); } catch { return null; } };
+
+// Запись в журнал решений хранилища: остаётся после перезагрузки и попадает в «Весь журнал» и в выгрузку.
+async function logEvent(classes, kind, text) {
+  for (const c of classes) { try { await store(c).logDecision({ key: 'settings', kind, at: Date.now() + (evSeq++ % 1000) / 1000, text }); } catch { /* журнал недоступен */ } }
+}
 
 async function getFees() {
   if (fees) return fees;
@@ -82,13 +92,20 @@ async function cycle() {
     for (const e of out.events) if (REASON[e.type]) notify('Автоторговля: выход', `${e.id.split(':')[1] || e.id}: ${REASON[e.type]}`, e.type.startsWith('tp') ? 'deal' : 'reversal');
     me.last = { at: Date.now(), candidates: list.length, checked: out.checked, opened: out.opened.length, closed: out.events.filter((e) => REASON[e.type]).length, errors: out.errors };
   } catch (e) { me.last = { at: Date.now(), candidates: 0, checked: 0, opened: 0, closed: 0, errors: [e.message] }; }
-  me.busy = false;
+  me.busy = false; beat();
   if (run === me) { me.next = Date.now() + (me.last.candidates === 0 ? 60e3 : EVERY); clearTimeout(me.timer); me.timer = setTimeout(cycle, Math.max(1000, me.next - Date.now())); }
   paint();
 }
 
 const lastPrice = async (p) => { const cs = await loadCandles({ market: p.market, id: p.symbol }, p.tf); return cs && cs.length ? cs[cs.length - 1].c : NaN; };
 const say = (t) => alert(t);
+
+// Автопроверка горизонтов нужна торговле для свежих кандидатов: включается при запуске и при продолжении после перезагрузки.
+function armWatch() {
+  const w = loadWatch(localStorage);
+  if (!HZS.some((k) => w[k])) { for (const k of HZS) w[k] = true; saveWatch(localStorage, w); }
+  for (const k of HZS) if (w[k]) window.dispatchEvent(new CustomEvent('ig-watch', { detail: { key: k, on: true } }));
+}
 
 // Включение: проверки, заморозка денег в кабинете, автопроверка и цикл.
 async function startAuto() {
@@ -110,13 +127,15 @@ async function startAuto() {
     if (frozenOf(cab.read(), c)) continue;
     const fr = freezeFunds(cab, c, cfg[c].brokerId, cfg[c].budget);
     if (!fr.ok) { say(fr.text); return false; }
-    await store(c).backend.batch([{ op: 'put', store: 'accounts', value: newAccount(cfg[c].budget, { currency: CURRENCY[c] }) }]);
+    // Прошлый счёт и закрытые сделки не стираются: счёт в журнале, сделки помечаются архивными и остаются в хранилище и в выгрузке.
+    const old = await store(c).getAccount(), arch = archivePositions(await store(c).listPositions());
+    await store(c).backend.batch([...arch.map((p) => ({ op: 'put', store: 'positions', value: p })), { op: 'put', store: 'accounts', value: newAccount(cfg[c].budget, { currency: CURRENCY[c] }) }]);
+    await logEvent([c], 'run:on', `Включена: выделено ${nf(cfg[c].budget)} ${CURRENCY[c]}, риск ${nf(cfg[c].risk)} %, не более ${cfg[c].maxOpen} позиций. Прошлый счёт (${accSummary(old, CURRENCY[c])}) и ${arch.length} закрытых сделок сохранены в архиве.`);
   }
-  const w = loadWatch(localStorage);
-  if (!HZS.some((k) => w[k])) { for (const k of HZS) w[k] = true; saveWatch(localStorage, w); }
-  for (const k of HZS) if (w[k]) window.dispatchEvent(new CustomEvent('ig-watch', { detail: { key: k, on: true } }));
+  armWatch();
   run = { timer: null, busy: false, memo: new Map(), last: null, next: Date.now(), scanAt: null };
   try { localStorage.setItem(RUNKEY, '1'); } catch { /* нет места */ }
+  snapRun(); beat();
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch { /* не поддерживается */ }
   hold(true); cycle();
   return true;
@@ -133,6 +152,7 @@ async function stopAuto() {
   clearTimeout(me.timer); run = null; hold(false);
   try { localStorage.removeItem(RUNKEY); } catch { /* нет доступа */ }
   const msg = await settleAll(close);
+  await logEvent(CLS.filter((c) => cfg[c].on), 'run:off', msg.join('. ') || (open ? `Выключена: новые входы остановлены, открытых позиций ${open} остались` : 'Выключена'));
   notify('Автоторговля выключена', msg.join('. ') || 'Новые входы выключены. Открытые позиции остались и не отслеживаются до следующего включения.', 'deal');
 }
 
@@ -155,6 +175,7 @@ async function releaseAll() {
   for (const c of CLS) open += (await openOf(c)).length;
   if (!confirm(open ? `Закрыть ${open} открытых виртуальных позиций по текущей цене и вернуть деньги в кабинет?` : 'Вернуть замороженные деньги в кабинет?')) return;
   const msg = await settleAll(open > 0);
+  await logEvent(CLS.filter((c) => cfg[c].on), 'run:off', 'Деньги возвращены: ' + (msg.join('. ') || 'замороженных денег не было'));
   notify('Автоторговля: деньги возвращены', msg.join('. ') || 'Замороженных денег не было.', 'deal');
 }
 
@@ -171,27 +192,56 @@ async function resizeBudget(c, v) {
   if (!r.ok) { say(r.text); back(); return; }
   await store(c).backend.batch([{ op: 'put', store: 'accounts', value: { ...acc, budget: acc.budget + delta, cash: acc.cash + delta } }]);
   cfg[c].budget = v;
+  await logEvent([c], 'cfg', `${TITLE[c]}: выделено ${nf(acc.budget)} → ${nf(v)} ${CURRENCY[c]}`);
+  snapRun();
 }
 
-// После перезагрузки страницы (iOS выгружает вкладки) торговля возобновляется сама: резерв и позиции сохранены.
+// После перезагрузки страницы (iOS выгружает вкладки) торговля возобновляется сама: резерв, позиции и история сохранены, свечи за перерыв обрабатываются по порядку.
+// Если продолжить нельзя, причина показывается и пишется в журнал, а не пропадает молча.
 async function resume() {
   if (run || localStorage.getItem(RUNKEY) !== '1') return;
-  const v = validateCfg(cfg);
-  if (!v.ok) { localStorage.removeItem(RUNKEY); return; }
-  try { for (const c of v.active) if (!(await store(c).getAccount()) || !frozenOf(cab.read(), c)) throw new Error('нет резерва'); } catch { localStorage.removeItem(RUNKEY); return; }
+  let v = validateCfg(cfg);
+  if (!v.ok) { const s = readSnap(); const vs = s && validateCfg(s); if (vs && vs.ok) { cfg = s; saveCfg(localStorage, cfg); v = vs; } }
+  const stop = async (why) => {
+    try { localStorage.removeItem(RUNKEY); } catch { /* нет доступа */ }
+    await logEvent(CLS.filter((c) => cfg[c].on), 'run:off', 'Не продолжена после перезагрузки: ' + why);
+    notify('Автоторговля не продолжена', why + ' История и позиции сохранены, включите автоторговлю заново.', 'reversal');
+    paint();
+  };
+  if (!v.ok) return stop('настройки не проходят проверку (' + v.errors[0] + ').');
+  try {
+    for (const c of v.active) if (!(await store(c).getAccount()) || !frozenOf(cab.read(), c)) return stop('не найден резерв или счёт автоторговли.');
+  } catch {
+    resume.n = (resume.n || 0) + 1;
+    if (resume.n < 4) setTimeout(resume, 10000);
+    else stop('хранилище браузера не открылось.');
+    return;
+  }
+  const alive = +localStorage.getItem(ALIVE) || 0, gap = alive ? Date.now() - alive : 0;
   run = { timer: null, busy: false, memo: new Map(), last: null, next: Date.now(), scanAt: null };
-  hold(true); cycle(); paint();
-  notify('Автоторговля продолжена', 'Страница перезагрузилась, торговля возобновлена: резерв и позиции сохранены.', 'deal');
+  armWatch(); snapRun(); hold(true); beat(); cycle(); paint();
+  const t = gap > 120e3 ? `Страница не работала ${gapText(gap)}. Позиции догоняются по свечам за это время: стопы и тейки учтены.` : 'Страница перезагрузилась, торговля продолжена.';
+  await logEvent(v.active, 'run:resume', t);
+  notify('Автоторговля продолжена', t + ' Резерв, позиции и история сохранены.', 'deal');
 }
 
+// Настройки читаются из полей. Пока автоторговля работает, неверное значение не применяется (иначе после перезагрузки торговля не смогла бы продолжиться); каждое применённое изменение пишется в журнал.
 function readInputs() {
   const num = (id) => { const e = $(id), v = e ? parseFloat(String(e.value).replace(',', '.')) : NaN; return Number.isFinite(v) ? v : 0; };
-  for (const c of CLS) {
-    if (!$('apOn_' + c)) return;
-    cfg[c] = { on: $('apOn_' + c).checked, budget: num('apBud_' + c), min: num('apMin_' + c), max: num('apMax_' + c), risk: num('apRisk_' + c), maxOpen: Math.round(num('apMo_' + c)), brokerId: ($('apBr_' + c) && $('apBr_' + c).value) || '' };
+  if (!$('apOn_crypto') || !$('apOn_moex')) return;
+  const prev = JSON.parse(JSON.stringify(cfg)), next = JSON.parse(JSON.stringify(cfg));
+  for (const c of CLS) next[c] = { on: $('apOn_' + c).checked, budget: num('apBud_' + c), min: num('apMin_' + c), max: num('apMax_' + c), risk: num('apRisk_' + c), maxOpen: Math.round(num('apMo_' + c)), brokerId: ($('apBr_' + c) && $('apBr_' + c).value) || '' };
+  next.allowLong = $('apLong').checked; next.allowShort = $('apShort').checked; next.strongOnly = $('apStrong').checked; next.minStrength = num('apStr');
+  if (run) {
+    const v = validateCfg(next);
+    if (!v.ok) { say('Изменение не применено, автоторговля продолжает работать по прежним настройкам:\n' + v.errors.join('\n')); const b = $('apBox'); if (b) build(b); return; }
   }
-  cfg.allowLong = $('apLong').checked; cfg.allowShort = $('apShort').checked; cfg.strongOnly = $('apStrong').checked; cfg.minStrength = num('apStr');
-  saveCfg(localStorage, cfg);
+  cfg = next; saveCfg(localStorage, cfg);
+  if (run) {
+    snapRun();
+    const act = CLS.filter((c) => cfg[c].on);
+    for (const d of diffCfg(prev, next)) logEvent(d.cls ? [d.cls] : act, 'cfg', d.text);
+  }
 }
 
 const fld = (id, label, val, locked, step = 'any') => `<label style="display:flex;flex-direction:column;font-size:12px;gap:2px">${label}<input id="${id}" type="number" inputmode="decimal" step="${step}" min="0" value="${val || val === 0 ? esc(val) : ''}" style="width:104px"${locked ? ' disabled' : ''}></label>`;
@@ -210,7 +260,7 @@ function build(box) {
   <details id="apDet"${detOpen ? ' open' : ''}><summary><b>Настройки автоторговли</b></summary>
   ${block('crypto')}${block('moex')}
   <div style="display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;margin:6px 0"><label class="chk"><input type="checkbox" id="apLong"${cfg.allowLong ? ' checked' : ''}> Long</label><label class="chk"><input type="checkbox" id="apShort"${cfg.allowShort ? ' checked' : ''}> Short</label><label class="chk"><input type="checkbox" id="apStrong"${cfg.strongOnly ? ' checked' : ''}> Только сильные</label>${fld('apStr', 'Мин. сила, 0–100', cfg.minStrength, false, 1)}</div>
-  <p class="hint">Выделенная сумма замораживается в кабинете; её можно менять и во время работы: увеличить на свободные деньги кабинета, уменьшить на свободные для входов. Остальные настройки применяются со следующего прохода. Short считается без платы за займ и funding. Если страница перезагрузится, торговля продолжится сама.</p></details>
+  <p class="hint">Выделенная сумма замораживается в кабинете; её можно менять и во время работы: увеличить на свободные деньги кабинета, уменьшить на свободные для входов. Остальные настройки применяются со следующего прохода, а каждое изменение записывается в журнал. Если страница закрылась или перезагрузилась, торговля продолжится сама при следующем открытии: позиции, резерв и история сохранены, свечи за перерыв обрабатываются по порядку. Пока страница закрыта, она не работает.</p></details>
   <div id="apPos"></div><div id="apLog"></div>
   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="mini" id="apRel" hidden>Закрыть позиции и вернуть деньги в кабинет</button><button class="mini" id="apAll">Весь журнал</button><button class="mini" id="apDl">Скачать копию (JSON)</button></div><div id="apFull"></div></div>`;
   $('apDet').ontoggle = (e) => { detOpen = e.target.open; };
@@ -258,7 +308,7 @@ async function paint() {
   if ($('apPos')) $('apPos').innerHTML = posHtml;
   if ($('apLog')) $('apLog').innerHTML = logHtml;
 }
-const kind = (d) => (d.kind === 'open' ? 'ВХОД (авто)' : String(d.kind).startsWith('close:') ? 'ВЫХОД ' + (REASON[String(d.kind).slice(6)] || '') : String(d.kind).replace('skip:', 'пропуск: '));
+const kind = (d) => (d.kind === 'open' ? 'ВХОД (авто)' : d.kind === 'cfg' ? 'НАСТРОЙКИ' : String(d.kind).startsWith('run:') ? 'АВТОТОРГОВЛЯ' : String(d.kind).startsWith('close:') ? 'ВЫХОД ' + (REASON[String(d.kind).slice(6)] || '') : String(d.kind).replace('skip:', 'пропуск: '));
 const detail = (d) => (d.text ? d.text : typeof d.net === 'number' ? `итог ${sg(d.net)}` : d.verdict ? `${d.verdict}, сила ${d.strength}, цена ${nf(d.price, 6)}` : '');
 
 async function showAll() {
@@ -296,7 +346,14 @@ function inject() {
 if (typeof document !== 'undefined') {
   new MutationObserver(inject).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('ig-ledger', () => paint());
-  document.addEventListener('visibilitychange', () => { if (run && !document.hidden && !run.busy && Date.now() >= run.next) cycle(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { if (run) beat(); return; }
+    if (!run) resume();
+    else if (!run.busy && Date.now() >= run.next) cycle();
+  });
+  window.addEventListener('pageshow', () => { if (!run) resume(); });
+  window.addEventListener('pagehide', () => { if (run) beat(); });
+  setInterval(() => { if (run) beat(); }, 30000);
   setTimeout(resume, 4000);
   inject();
 }

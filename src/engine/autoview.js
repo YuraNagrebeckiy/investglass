@@ -4,8 +4,10 @@ const fin = Number.isFinite;
 const sum = (a, f) => a.reduce((s, x) => s + f(x), 0);
 export const REASON_RU = { stop: 'стоп', tp: 'тейк', stop_gap: 'стоп с гэпом', tp_gap: 'тейк с гэпом', time: 'по времени', manual_close: 'закрыто вручную' };
 
+// Позиции прошлых запусков (archived) остаются в хранилище, но в итоги нового счёта не входят.
 // Свободные деньги счёта = выделено + результаты закрытых − (сумма входа + комиссия входа) открытых. Отклонение от этого равенства (drift) сигнализирует о потерянной или задвоенной записи.
-export function summarize(acc, positions) {
+export function summarize(acc, all) {
+  const positions = all.filter((p) => !p.archived);
   const open = positions.filter((p) => p.status !== 'closed');
   const closed = positions.filter((p) => p.status === 'closed').sort((a, b) => (b.exitT || 0) - (a.exitT || 0));
   const invested = sum(open, (p) => p.qty * p.entry), feesOpen = sum(open, (p) => p.feeIn || 0), realized = sum(closed, (p) => (fin(p.net) ? p.net : 0));
