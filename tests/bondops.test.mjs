@@ -72,3 +72,15 @@ test('погашение ниже стоимости покупки даёт у�
   const m = ok(st.run((s) => bondPayout(s, 'b1', 'SU26238', { date: '2027-06-01', kind: 'amort', perUnit: 1000 }, { ts: T + 6 }), { now: T + 5000 }));
   assert.equal(m.gain, -1000); assert.equal(st.read().brokers[0].realizedYtd, -1000);
 });
+
+test('купон попадает в реализованный результат: итоги кабинета сходятся без расхождения', () => {
+  const st = setup();
+  ok(st.run((s) => buyBonds(s, 'b1', [OFZ], { feeRate: 0, ts: T }), { now: T + 10 }));
+  const before = st.read();
+  assert.ok(Math.abs(portfolio(before, { extra: bondValue(before, {}) }).drift) < 0.005);
+  ok(st.run((s) => bondPayout(s, 'b1', 'SU26238', { date: '2027-01-15', kind: 'coupon', perUnit: 50 }, { ts: T + 99 }), { now: T + 20 }));
+  const s = st.read(), p = portfolio(s, { extra: bondValue(s, {}) });
+  assert.equal(s.ops.find((o) => o.type === 'bondcoupon').gain, 400);
+  assert.equal(s.totals.realized, 400); assert.equal(p.realized, 400);
+  assert.ok(Math.abs(p.drift) < 0.005, 'drift ' + p.drift);
+});

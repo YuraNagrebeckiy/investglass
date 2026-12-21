@@ -1,11 +1,14 @@
 // Облигации в кабинете: кнопка «Купить» после «Сохранить в PDF», списание денег, автоматическое зачисление купонов и погашений в день выплаты,
 // уведомление поверх экрана, отчёт по облигациям и ближайшие выплаты в карточке брокера. Подключается через реестр модулей кабинета (cabplug.js).
 // Покупается портфель с шага 3 раздела «Облигации» на первый взнос (пополнения в расчёте не покупаются). Количество округляется вниз до целых бумаг.
+// Запросы к бирже идут через общий net.js (запасной адрес и свой прокси), как у остальных данных: прямой запрос с телефона часто блокируется, и тогда выплаты не зачислялись молча.
+// Состояние последней проверки (bondState) показывается в карточке брокера, там же кнопка «Проверить выплаты сейчас».
 import { register } from './cabplug.js';
 import { store } from './ledgerstore.js';
 import { accountFor } from './engine/tradeops.js';
 import { buyBonds, bondPayout, bondCost, bondHoldings, bondValue } from './engine/bondops.js';
 import { buildEvents, monthTotals } from './engine/calendar.js';
+import { getJson } from './data/net.js';
 import { notify } from './alerts.js';
 import { play } from './ui.js';
 
@@ -15,10 +18,12 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 const rub = (x) => new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(x || 0) + ' ₽';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const table = (js, t) => (js[t] ? js[t].data.map((r) => Object.fromEntries(js[t].columns.map((c, i) => [c, r[i]]))) : []);
-const get = async (u) => { const r = await fetch(u); if (!r.ok) throw new Error('MOEX ' + r.status); return r.json(); };
+const get = (u) => getJson(u, { validate: (j) => !!j && typeof j === 'object' });
 const iso = (d) => new Date(d).toISOString().slice(0, 10);
+const ru = (d) => d.split('-').reverse().join('.');
 
 export const bondPx = {};
+export const bondState = { errors: {}, notes: [], checkedAt: 0, credited: 0 };
 const sched = {};
 let syncing = false;
 
@@ -103,43 +108,52 @@ function doBuy(acc, pl) {
   refreshBondData().then(sync);
 }
 
-// Данные для оценки и ближайших выплат: график выплат и цена по каждой бумаге на счетах, не чаще раза в 30 минут.
+// Данные для оценки и ближайших выплат: график выплат и цена по каждой бумаге на счетах, не чаще раза в 30 минут. Причина неудачи по каждой бумаге остаётся в bondState.errors.
 export async function refreshBondData(force = false) {
   const s = store.read(), seen = new Set();
   await Promise.all(held(s).filter((h) => !seen.has(h.secid) && seen.add(h.secid)).map(async (h) => {
     const c = sched[h.secid];
     if (!force && c && Date.now() - c.at < TTL) return;
     const from = iso(Math.min(...h.pos.lots.map((l) => l.ts)));
-    try { sched[h.secid] = { ...(await loadSched(h.secid, from)), at: Date.now() }; } catch { /* график не получен: попробуем позже */ }
-    try { bondPx[h.secid] = await loadPrice(h.secid); } catch { /* цена не получена: оценка по стоимости покупки */ }
+    try { sched[h.secid] = { ...(await loadSched(h.secid, from)), at: Date.now() }; delete bondState.errors[h.secid]; } catch (e) { bondState.errors[h.secid] = String(e.message || e); }
+    try { bondPx[h.secid] = await loadPrice(h.secid); delete bondState.errors[h.secid + ':price']; } catch (e) { bondState.errors[h.secid + ':price'] = String(e.message || e); }
   }));
 }
 
-// Зачисление наступивших выплат. Каждая выплата проводится один раз (постоянный номер операции).
+// Зачисление наступивших выплат. Каждая выплата проводится один раз (постоянный номер операции). Выплаты, прошедшие раньше, чем заработала связь с биржей, зачисляются задним числом.
 async function sync() {
   if (syncing || !store) return;
   syncing = true;
-  const done = [];
+  const done = [], notes = [];
   try {
     await refreshBondData();
     const today = iso(Date.now());
     for (const h of held(store.read())) {
       const sc = sched[h.secid]; if (!sc) continue;
+      for (const c of sc.coupons) if (c.date <= today && !(c.value > 0)) notes.push(`${h.pos.name}: размер купона за ${ru(c.date)} биржа ещё не опубликовала.`);
       const due = [...sc.coupons.map((c) => ({ ...c, kind: 'coupon' })), ...sc.amort.map((a) => ({ ...a, kind: 'amort' }))].filter((e) => e.value > 0 && e.date <= today).sort((a, b) => a.date.localeCompare(b.date));
       for (const e of due) {
         const r = store.run((s) => bondPayout(s, h.key, h.secid, { date: e.date, kind: e.kind, perUnit: e.value }, { ts: Math.min(Date.now(), Date.parse(e.date + 'T09:00:00Z')) }), { opId: `bp-${h.key}-${h.secid}-${e.kind}-${e.date}` });
-        if (r.error) continue;
+        if (r.error) { if (r.skipped) notes.push(`${h.pos.name}: купон за ${ru(e.date)} не положен, бумага куплена позже чем за 2 дня до даты фиксации.`); continue; }
         done.push({ ...r, kind: e.kind, date: e.date });
         await sleep(1600);
       }
     }
-  } finally { syncing = false; }
+  } finally { syncing = false; bondState.checkedAt = Date.now(); bondState.notes = [...new Set(notes)]; bondState.credited += done.length; }
   if (!done.length) return;
   window.dispatchEvent(new Event('ig-ledger'));
-  const lines = done.map((d) => (d.kind === 'coupon' ? `Купон ${esc(d.name)} (${d.date.split('-').reverse().join('.')}): +${rub(d.net)} после налога${d.tax > 0 ? `, налог ${rub(d.tax)}` : ''}.` : `${d.closed ? 'Погашение' : 'Амортизация'} ${esc(d.name)} (${d.date.split('-').reverse().join('.')}): +${rub(d.gross)}.`));
+  const lines = done.map((d) => (d.kind === 'coupon' ? `Купон ${esc(d.name)} (${ru(d.date)}): +${rub(d.net)} после налога${d.tax > 0 ? `, налог ${rub(d.tax)}` : ''}.` : `${d.closed ? 'Погашение' : 'Амортизация'} ${esc(d.name)} (${ru(d.date)}): +${rub(d.gross)}.`));
   try { play('deal'); } catch { /* звук выключен */ }
   modal('Выплаты по облигациям зачислены', lines.map((l) => `<p>${l}</p>`).join('') + '<p class="hint">Деньги на счёте брокера.</p>');
   notify('Выплаты по облигациям', lines.join(' ').replace(/&[a-z]+;/g, ''), 'deal');
+}
+
+function status(b, E) {
+  const ids = Object.keys(b.bonds || {}), loaded = ids.filter((k) => sched[k]).length;
+  const bad = Object.entries(bondState.errors).filter(([k]) => !k.endsWith(':price') && (b.bonds || {})[k]);
+  const at = bondState.checkedAt ? new Date(bondState.checkedAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'ещё не выполнялась';
+  const nm = (k) => E((b.bonds[k] && b.bonds[k].name) || k);
+  return `<p class="hint">Проверка выплат: ${E(at)}. График выплат загружен для ${loaded} из ${ids.length} бумаг.${bad.length ? ` <b class="bad">Не загрузился: ${bad.slice(0, 3).map(([k, m]) => nm(k) + ' (' + E(m) + ')').join('; ')}${bad.length > 3 ? ' и ещё ' + (bad.length - 3) : ''}. Пока график не загружен, купоны не зачисляются.</b>` : ''}${bondState.notes.length ? ' ' + bondState.notes.slice(0, 4).map(E).join(' ') : ''}</p><div class="row"><button class="mini bondSyncNow" type="button">Проверить выплаты сейчас</button></div>`;
 }
 
 function report(b, c) {
@@ -152,6 +166,7 @@ function report(b, c) {
   const mt = monthTotals(events).slice(0, 4);
   return `<h3 style="margin-top:12px">Облигации</h3><div class="scroll"><table><tr><th>Бумага</th><th>Шт.</th><th>Номинал сейчас</th><th>Ср. цена</th><th>Стоит сейчас</th><th>Результат</th></tr>${mine.map((h) => `<tr><td>${E(h.name)}</td><td>${h.qty}</td><td>${R(h.faceNow)}</td><td>${R(h.avg)}</td><td>${R(h.value)}</td><td>${h.pnl != null ? sg(h.pnl) : '—'}</td></tr>`).join('')}</table></div>
   <p class="hint">Купоны получены: ${R(cp)} до налога, налог ${R(tx)}, на счёте ${R(cp - tx)}.</p>
+  ${status(b, E)}
   ${events.length ? `<h3 style="margin-top:12px">Ближайшие выплаты</h3>${events.slice(0, 6).map((e) => `<div class="ce"><span><b>${e.date.split('-').reverse().join('.')}</b> ${E(e.name)}<br><small>${e.type === 'coupon' ? 'купон' : 'возврат номинала'} · ${e.qty} шт. × ${e.perUnit.toFixed(2)} ₽</small></span><span class="a">${R(e.net)}</span></div>`).join('')}
   ${mt.length ? `<p class="hint">По месяцам после налога: ${mt.map((m) => `${m.month}: ${R(m.couponNet + m.amort)}`).join('; ')}.</p>` : ''}` : '<p class="hint">График выплат загружается или будущих выплат нет.</p>'}`;
 }
@@ -161,7 +176,15 @@ register({
   opLabels: { bondbuy: 'Покупка облигаций', bondcoupon: 'Купон по облигации', bondamort: 'Погашение или амортизация' },
   valueOf: (s) => bondValue(s, bondPx),
   brokerHtml: report,
-  onOpen: (c) => { refreshBondData().then(() => { c.rerender(); sync(); }); },
+  onOpen: (c) => { refreshBondData().then(() => { c.rerender(); sync().then(() => c.rerender()); }); },
+  bind: (sec, c) => {
+    sec.querySelectorAll('.bondSyncNow').forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true; btn.textContent = 'Проверяю…';
+        try { await refreshBondData(true); await sync(); } finally { c.rerender(); }
+      };
+    });
+  },
 });
 
 // Кнопка «Купить» рядом с «Сохранить в PDF»: в окне отчёта и в карточке шага 6.

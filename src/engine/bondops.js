@@ -2,6 +2,7 @@
 // Покупка: чистая цена плюс накопленный купонный доход (НКД) плюс комиссия брокера и биржи, всё с рублёвого счёта брокера Мосбиржи.
 // Купон зачисляется в день выплаты за вычетом НДФЛ (НКД, уплаченный при покупке, уменьшает налогооблагаемую часть первого купона).
 // Купон положен тем лотам, которые куплены не позже чем за 2 дня до даты выплаты (приближение к дате фиксации реестра).
+// Купонный доход (за вычетом НКД, уплаченного при покупке) записывается в поле gain операции: так он попадает в «реализованную прибыль» и итоги кабинета сходятся.
 // Амортизация и погашение возвращают номинал: сначала возвращается стоимость покупки, превышение идёт в налоговую базу брокера, убыток при погашении её уменьшает.
 import { settleYear, TAX } from './ledger.js';
 
@@ -49,7 +50,7 @@ export function bondPayout(state, key, secid, { date, kind, perUnit }, { taxRate
     const gross = r2(perUnit * q), use = Math.min(pos.nkd, gross), tax = r2((gross - use) * taxRate), net = r2(gross - tax);
     pos.nkd = r2(pos.nkd - use); pos.paid[tag] = true;
     br.cash.RUB = r2(br.cash.RUB + net); br.taxPaidTotal = r2(br.taxPaidTotal + tax);
-    s.ops.unshift({ ts, type: 'bondcoupon', cur: 'RUB', amount: gross, broker: br.name, asset: secid, pair: secid + '/RUB', side: 'sell', qty: q, price: perUnit, fee: 0, note: `Купон ${pos.name}: ${q} шт. по ${perUnit.toFixed(2)} ₽ (${date})` });
+    s.ops.unshift({ ts, type: 'bondcoupon', cur: 'RUB', amount: gross, broker: br.name, asset: secid, pair: secid + '/RUB', side: 'sell', qty: q, price: perUnit, fee: 0, gain: r2(gross - use), note: `Купон ${pos.name}: ${q} шт. по ${perUnit.toFixed(2)} ₽ (${date})` });
     if (tax > 0) s.ops.unshift({ ts, type: 'tax', cur: 'RUB', amount: -tax, broker: br.name, note: `НДФЛ с купона ${pos.name} (${date}), НКД при покупке учтён ${use.toFixed(2)} ₽` });
     return { state: s, gross, tax, net, qty: q, name: pos.name };
   }
