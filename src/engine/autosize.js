@@ -7,13 +7,14 @@ const refuse = (reason, text) => ({ ok: false, reason, text });
 const nf = (x) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }).format(x);
 const EPS = 1e-9;
 
+// lev: плечо (залог = объём / плечо, комиссия берётся с объёма); min и max относятся к залогу, то есть деньгам из выделенной суммы.
 // cash: свободные деньги счёта автоторговли; openCount и maxOpen: занятые места и всего мест; min и max: диапазон суммы входа (0: без ограничения); lot: размер лота (0: дробный объём).
-export function slotSize({ cash, openCount = 0, maxOpen = 1, min = 0, max = 0, price, lot = 0, feeRate = 0.001 }) {
+export function slotSize({ cash, openCount = 0, maxOpen = 1, min = 0, max = 0, price, lot = 0, feeRate = 0.001, lev = 1 }) {
   if (!(price > 0)) return refuse('no_price', 'Нет цены для расчёта суммы сделки');
-  const lo = min > 0 ? min : 0, hi = max > 0 ? max : Infinity, left = maxOpen - openCount;
+  const L = lev >= 1 ? lev : 1, lo = min > 0 ? min * L : 0, hi = max > 0 ? max * L : Infinity, left = maxOpen - openCount;
   if (hi < lo) return refuse('bad_limits', 'Максимальная сумма входа меньше минимальной');
   if (left < 1) return refuse('max_open', 'Все места для одновременных сделок заняты');
-  const budget = cash / (1 + feeRate);
+  const budget = cash / (1 / L + feeRate);
   if (!(budget > 0)) return refuse('no_budget', 'Нет свободных денег для позиции');
   const target = Math.min(Math.max(budget / left, lo), hi), unit = lot > 0 ? lot * price : 0;
   if (unit > 0) {
@@ -35,10 +36,10 @@ export function slotSize({ cash, openCount = 0, maxOpen = 1, min = 0, max = 0, p
   return { ok: true, qty, notional: qty * price, target, units: null };
 }
 
-// Плюс или минус по открытой позиции на текущую цену: с учётом комиссии входа и оценки комиссии выхода. pct считается от суммы входа.
+// Плюс или минус по открытой позиции на текущую цену: с учётом комиссии входа, оценки комиссии выхода и накопленного фандинга. pct считается от залога (при плече это доходность на залог, как на бирже).
 export function markPnl(p, mark) {
   if (!p || !fin(+mark) || !(mark > 0)) return null;
-  const d = p.dir === 'short' ? -1 : 1, gross = d * (mark - p.entry) * p.qty, fee = (p.feeIn || 0) + p.qty * mark * (p.feeRate || 0), abs = gross - fee, base = p.qty * p.entry;
+  const d = p.dir === 'short' ? -1 : 1, gross = d * (mark - p.entry) * p.qty, fee = (p.feeIn || 0) + p.qty * mark * (p.feeRate || 0) + (p.funding || 0), abs = gross - fee, base = p.margin > 0 ? p.margin : p.qty * p.entry;
   return { abs, pct: base > 0 ? (abs / base) * 100 : null, gross, fee };
 }
 

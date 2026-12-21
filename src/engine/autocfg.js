@@ -3,12 +3,13 @@
 export const KEY = 'ig_autotrade_cfg_v1';
 export const TITLE = { crypto: 'Крипта', moex: 'Мосбиржа' };
 export const CURRENCY = { crypto: 'USDT', moex: 'RUB' };
-const ACC = { on: false, budget: 0, min: 0, max: 0, risk: 1, maxOpen: 5 };
+export const MAX_LEV = 50;
+const ACC = { on: false, budget: 0, min: 0, max: 0, risk: 1, maxOpen: 5, lev: 1 };
 export const CFG_DEFAULT = { crypto: { ...ACC }, moex: { ...ACC }, allowLong: true, allowShort: true, strongOnly: false, minStrength: 0 };
 
 const merge = (o) => {
   const x = o && typeof o === 'object' ? o : {};
-  return { ...CFG_DEFAULT, ...x, crypto: { ...ACC, ...(x.crypto || {}) }, moex: { ...ACC, ...(x.moex || {}) } };
+  return { ...CFG_DEFAULT, ...x, crypto: { ...ACC, ...(x.crypto || {}) }, moex: { ...ACC, ...(x.moex || {}), lev: 1 } };
 };
 export function loadCfg(storage) { try { return merge(JSON.parse(storage.getItem(KEY))); } catch { return merge(null); } }
 export function saveCfg(storage, cfg) { try { storage.setItem(KEY, JSON.stringify(cfg)); } catch { /* нет места */ } }
@@ -27,13 +28,14 @@ export function validateCfg(cfg) {
     if (a.budget > 0 && a.min > a.budget) errors.push(t + 'минимум входа больше выделенной суммы');
     if (!(a.risk > 0 && a.risk <= 5)) errors.push(t + 'риск на сделку должен быть от 0,01 до 5 %');
     if (!(Number.isInteger(a.maxOpen) && a.maxOpen >= 1 && a.maxOpen <= 50)) errors.push(t + 'число открытых позиций от 1 до 50');
+    if (c === 'crypto' && !(Number.isInteger(a.lev) && a.lev >= 1 && a.lev <= MAX_LEV)) errors.push(t + `плечо должно быть целым числом от 1 до ${MAX_LEV}`);
   }
   return { ok: errors.length === 0, errors, active };
 }
 
-// max равен 0: ограничения сверху нет, размер определяется риском и свободными деньгами.
+// max равен 0: ограничения сверху нет, размер определяется риском и свободными деньгами. Плечо только у крипты, у Мосбиржи всегда 1.
 export const toEngineCfg = (cfg, cls, feeRate) => ({
-  riskPct: cfg[cls].risk, minNotional: cfg[cls].min, maxNotional: cfg[cls].max, maxOpen: cfg[cls].maxOpen, feeRate,
+  riskPct: cfg[cls].risk, minNotional: cfg[cls].min, maxNotional: cfg[cls].max, maxOpen: cfg[cls].maxOpen, feeRate, lev: cls === 'crypto' ? Math.max(1, cfg[cls].lev || 1) : 1,
   allowLong: cfg.allowLong, allowShort: cfg.allowShort, strongOnly: cfg.strongOnly, minStrength: cfg.minStrength,
 });
 
