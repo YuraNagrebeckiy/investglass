@@ -1,9 +1,11 @@
-// Общий показ автоторговли для «Кабинета» и вкладки «Журнал»: счёт по каждому рынку, открытые и закрытые автоматические позиции. Только чтение: хранилище виртуальной торговли и кабинет не изменяются.
+// Общий показ автоторговли для «Кабинета» и вкладки «Журнал»: счёт по каждому рынку, открытые и закрытые автоматические позиции и кнопки скачивания (сделки, решения и отказы, операции кабинета, полная копия).
+// Только чтение: хранилище виртуальной торговли и кабинет не изменяются.
 import { createStore, idbBackend } from './store/simstore.js';
 import { store as cab } from './ledgerstore.js';
 import { frozenOf } from './engine/cabinetlink.js';
 import { TITLE, CURRENCY } from './engine/autocfg.js';
 import { summarize, openRow, closedRow } from './engine/autoview.js';
+import * as X from './engine/autoexport.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const nf = (x, d = 2) => (Number.isFinite(x) ? new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(x) : '—');
@@ -26,4 +28,32 @@ async function section(c) {
   const closedT = closed.length ? `<details><summary>Закрытые автоматические сделки (последние ${closed.length})</summary><div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Вход</th><th>Выход</th><th>Закрыта</th><th>Причина</th><th>Итог</th></tr>${closed.map((r) => `<tr><td>${esc(r.name)} <span class="tag">авто</span></td><td>${r.dir === 'short' ? 'Short' : 'Long'}</td><td>${px(r.entry)}</td><td>${px(r.exit)}</td><td>${esc(when(r.at))}</td><td>${esc(r.reason)}</td><td><b class="${cls(r.net)}">${sg(r.net)} ${cur}</b>${Number.isFinite(r.pnlR) ? ` <small>${sg(r.pnlR)} R</small>` : ''}</td></tr>`).join('')}</table></div></details>` : '';
   return head + openT + closedT;
 }
-export async function autoHtml() { return (await section('crypto')) + (await section('moex')); }
+
+let axDays = 7;
+const PERIODS = [[7, '7 дней'], [30, '30 дней'], [0, 'всё время']];
+const exportBar = () => `<div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px"><label class="hint" style="margin:0">Скачать за период: <select class="axPeriod">${PERIODS.map(([d, t]) => `<option value="${d}"${d === axDays ? ' selected' : ''}>${t}</option>`).join('')}</select></label><button class="mini" type="button" data-ax="trades">Сделки (CSV)</button><button class="mini" type="button" data-ax="decisions">Решения и отказы (CSV)</button><button class="mini" type="button" data-ax="ops">Операции кабинета (CSV)</button><button class="mini" type="button" data-ax="json">Полная копия (JSON)</button></div><p class="hint">CSV открывается в Excel: разделитель «;», десятичная запятая. «Решения и отказы» показывают, почему автоторговля не вошла в сделку.</p>`;
+export async function autoHtml() { return (await section('crypto')) + (await section('moex')) + exportBar(); }
+
+function save(name, text, mime) {
+  const url = URL.createObjectURL(new Blob([text], { type: mime })), a = document.createElement('a');
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+async function download(kind) {
+  const from = axDays > 0 ? Date.now() - axDays * 864e5 : null, ops = X.opRows(cab.read().ops, from), CSV = 'text/csv;charset=utf-8';
+  if (kind === 'ops') return save(X.fileName('ops'), X.toCsv(X.opCols(), ops), CSV);
+  if (kind === 'json') return save(X.fileName('json'), JSON.stringify({ exportedAt: Date.now(), periodDays: axDays, crypto: await store('crypto').exportAll(), moex: await store('moex').exportAll(), cabinetOps: ops }, null, 1), 'application/json');
+  const positions = {}, decisions = {};
+  for (const c of ['crypto', 'moex']) { positions[c] = await store(c).listPositions(); decisions[c] = await store(c).listDecisions(5000); }
+  if (kind === 'trades') return save(X.fileName('trades'), X.toCsv(X.tradeCols(), X.tradeRows(positions, from)), CSV);
+  if (kind === 'decisions') return save(X.fileName('decisions'), X.toCsv(X.decisionCols(), X.decisionRows(decisions, from)), CSV);
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('change', (e) => { const s = e.target; if (s && s.classList && s.classList.contains('axPeriod')) axDays = +s.value; });
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest && e.target.closest('[data-ax]');
+    if (!b) return;
+    b.disabled = true;
+    try { await download(b.dataset.ax); } catch (err) { alert('Не удалось скачать: ' + err.message); } finally { b.disabled = false; }
+  });
+}
