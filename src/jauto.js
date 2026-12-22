@@ -1,5 +1,7 @@
 // Автоматические сделки на вкладке «Журнал»: блок под таблицей ручных записей. Ручной журнал (journal.js) и его таблица не изменяются, строки не добавляются в неё, поэтому нумерация записей при нажатии не сдвигается.
+// Сверху таблица наблюдения за сигналами (autowatch.js).
 import { autoHtml } from './autohtml.js';
+import { watchHtml } from './autowatch.js';
 
 const $ = (id) => document.getElementById(id);
 let busy = false, loadedAt = 0;
@@ -8,7 +10,7 @@ async function draw(force) {
   const box = $('jAuto');
   if (!box || busy || (!force && Date.now() - loadedAt < 4000)) return;
   busy = true;
-  try { const html = await autoHtml(); loadedAt = Date.now(); if ($('jAuto')) $('jAuto').innerHTML = `<h3>Автоматические сделки (автоторговля)</h3><p class="hint">Таблица выше это ваши ручные записи. Здесь сделки, которые открыла и закрыла виртуальная автоторговля: деньги не настоящие, ордера на биржи не отправляются. Подробности по каждой есть в «Кабинете», в «Журнале сделок».</p>${html}`; }
+  try { const html = (await watchHtml().catch(() => '')) + (await autoHtml()); loadedAt = Date.now(); if ($('jAuto')) $('jAuto').innerHTML = `<h3>Автоматические сделки (автоторговля)</h3><p class="hint">Таблица выше это ваши ручные записи. Здесь сделки, которые открыла и закрыла виртуальная автоторговля: деньги не настоящие, ордера на биржи не отправляются. Подробности по каждой есть в «Кабинете», в «Журнале сделок».</p>${html}`; }
   catch (e) { if ($('jAuto')) $('jAuto').innerHTML = `<h3>Автоматические сделки (автоторговля)</h3><p class="hint">Не удалось показать: ${String(e.message).replace(/[<>&]/g, '')}</p>`; }
   finally { busy = false; }
 }
