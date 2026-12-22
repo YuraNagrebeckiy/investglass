@@ -40,6 +40,7 @@ const store = (cls) => (stores[cls] ||= createStore(idbBackend('investglass-sim-
 const hold = (on) => import('./wakelock.js').then((m) => m.hold('autotrade', on)).catch(() => {});
 const openOf = async (cls) => (await store(cls).listPositions()).filter((p) => p.status !== 'closed');
 const beat = () => { try { localStorage.setItem(ALIVE, String(Date.now())); } catch { /* нет места */ } };
+const activity = (message) => { if (!run) return; run.activity = message; const el = $('apActivity'); if (el) el.textContent = '▶ ' + message; };
 const snapRun = () => { try { localStorage.setItem(SNAP, JSON.stringify(cfg)); } catch { /* нет места */ } };
 const readSnap = () => { try { return loadCfg({ getItem: () => localStorage.getItem(SNAP) }); } catch { return null; } };
 
@@ -76,15 +77,16 @@ function collect() {
 async function cycle() {
   if (!run || run.busy) return;
   const me = run, cache = new Map();
-  me.busy = true; paint();
+  me.busy = true; me.activity = 'Запускаю проход: готовлю рынки и проверяю открытые позиции…'; paint();
   try {
     const f = await getFees(), { list, at } = collect(), accounts = {};
     me.scanAt = at;
     for (const cls of CLS) if (cfg[cls].on) accounts[cls] = { store: store(cls), enabled: true, cfg: { ...toEngineCfg(cfg, cls, f[cls]), sizing: 'slots' } };
     const analyze = async (c) => {
       const spec = horizonSpec(c.market, c.hz), byTf = {};
-      for (const tf of spec.tfs) { try { byTf[tf] = await loadCandles(c, tf); } catch { /* таймфрейма нет: ядро отметит ограничение данных */ } }
+      for (const tf of spec.tfs) { try { activity(`Загружаю свечи ${c.name || c.id} — таймфрейм ${tf}…`); byTf[tf] = await loadCandles(c, tf); } catch { /* таймфрейма нет: ядро отметит ограничение данных */ } }
       cache.set(c, byTf);
+      activity(`Сравниваю индикаторы ${c.name || c.id} на горизонте ${c.hz}…`);
       return analyzeHorizon({ market: c.market, id: c.id, byTf, hz: c.hz, now: Date.now(), fee: f[clsOf(c.market)] });
     };
     const priceOf = async (c, an) => {
@@ -93,13 +95,13 @@ async function cycle() {
     };
     const marks = (me.marks ||= new Map());
     const loadTrack = async (p) => { const cs = closedOnly(await loadCandles({ market: p.market, id: p.symbol }, p.tf), p.tf, Date.now()).candles; if (cs && cs.length) marks.set(p.id, { price: cs[cs.length - 1].c, t: cs[cs.length - 1].t }); return cs; };
-    const out = await runCycle({ now: Date.now(), accounts, candidates: list, analyze, priceOf, loadTrack, lotOf, memo: me.memo, maxCandidates: 40, maxNew: 5 });
+    const out = await runCycle({ now: Date.now(), accounts, candidates: list, analyze, priceOf, loadTrack, lotOf, memo: me.memo, maxCandidates: 40, maxNew: 5, onProgress: (p) => activity(p.text) });
     for (const s of out.skipped.filter((x) => ['cash_below_min', 'no_budget', 'size_below_min', 'lot_above_max'].includes(x.reason)).slice(0, 2)) notify('Автоторговля: не хватает выделенных денег', `${s.id}: ${s.text}`, 'reversal');
     for (const o of out.opened) notify('Автоторговля: вход', `${o.id} ${o.dir === 'long' ? 'Long' : 'Short'}: в сделку ${nf(o.qty * o.entry)} по ${nf(o.entry, 6)} (виртуально)`, 'deal');
     for (const e of out.events) if (REASON[e.type]) notify('Автоторговля: выход', `${e.id.split(':')[1] || e.id}: ${REASON[e.type]}`, e.type.startsWith('tp') ? 'deal' : 'reversal');
     me.last = { at: Date.now(), candidates: list.length, checked: out.checked, opened: out.opened.length, closed: out.events.filter((e) => REASON[e.type]).length, errors: out.errors };
   } catch (e) { me.last = { at: Date.now(), candidates: 0, checked: 0, opened: 0, closed: 0, errors: [e.message] }; }
-  me.busy = false; beat();
+  me.busy = false; me.activity = me.last.errors.length ? `Проход завершён с ошибками: ${me.last.errors.slice(0, 2).join('; ')}` : `Проход завершён: кандидатов ${me.last.candidates}, проверено ${me.last.checked}, открыто ${me.last.opened}, закрыто ${me.last.closed}.`; activity(me.activity); beat();
   if (run === me) { me.next = Date.now() + (me.last.candidates === 0 ? 60e3 : EVERY); clearTimeout(me.timer); me.timer = setTimeout(cycle, Math.max(1000, me.next - Date.now())); }
   paint();
 }
@@ -265,6 +267,7 @@ function block(c) {
 function build(box) {
   box.innerHTML = `<div class="note" style="background:var(--kpi);color:var(--txt)"><label class="chk" style="margin:0"><input type="checkbox" id="apGo"${run ? ' checked' : ''}> <b>Автоторговля</b> (виртуальная)</label>
   <span class="hint" id="apState"></span>
+  <div id="apActivity" role="status" aria-live="polite" style="margin:7px 0;padding:7px 9px;border-left:3px solid var(--accent,var(--field-b));background:var(--bg2,var(--kpi));border-radius:5px;font-size:13px;line-height:1.4;min-height:18px;overflow-wrap:anywhere">Автоторговля выключена.</div>
   <div id="apAcc" style="margin-top:6px"></div>
   <details id="apDet"${detOpen ? ' open' : ''}><summary><b>Настройки автоторговли</b></summary>
   ${block('crypto')}${block('moex')}
@@ -295,6 +298,7 @@ async function paint() {
   if (!box) return;
   const st = $('apState'), l = run && run.last, w = loadWatch(localStorage);
   if (st) st.textContent = run ? ` Работает: ${run.busy ? 'идёт проход…' : 'следующий проход в ' + hm(run.next)}. ${run.scanAt ? 'Кандидаты от ' + hm(run.scanAt) + '.' : 'Нет результатов просмотра: подождите автопроверку или нажмите «Просканировать заново».'}${l ? ` Последний проход ${hm(l.at)}: кандидатов ${l.candidates}, проверено ${l.checked}, открыто ${l.opened}, закрыто ${l.closed}${l.errors.length ? '; ошибки: ' + esc(l.errors.slice(0, 2).join('; ')) : ''}.` : ''}` : ' Выключена.';
+  const activityEl = $('apActivity'); if (activityEl) activityEl.textContent = run ? '▶ ' + (run.activity || (run.busy ? 'Выполняется анализ…' : 'Ожидание следующего прохода.')) : 'Автоторговля выключена.';
   const lf = lastLife ? ` Последний перезапуск страницы ${hm(lastLife.at)}: ${lastLife.why}.` : '';
   let accHtml = '', posHtml = '', logHtml = '', anyFrozen = false;
   for (const c of CLS) {
