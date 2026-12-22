@@ -50,7 +50,7 @@ const SAFE = q.has('safe') || loopGuard;
 // Порядок загрузки: сначала то, что нужно сразу, потом остальное. В облегчённом режиме дополнительные модули не грузятся.
 const MODULES = ['closeform', 'stopmove', 'scanpersist', 'autoscan', 'cabinet', 'cabjournal', 'cabauto', 'jauto', 'cabpnl', 'fxtrade', 'jsync', 'wakelock', 'cryptotop', 'netcheck', 'bonds2', 'equity', 'buy', 'tradeplan', 'tickernews', 'reportalert',
   'cardcharts', 'chartlegend', 'assetcard', 'entrymark', 'desc', 'profilepanel', 'journalreport', 'planlevels', 'entryplan', 'ideadrag', 'exitsnap', 'levelsrep',
-  'indlessons', 'assetpro', 'horizonview', 'autorecover', 'autopanel', 'newsai', 'tgnotify', 'tgideas', 'tiersrun'];
+  'indlessons', 'assetpro', 'horizonview', 'autorecover', 'autopanel', 'autohelp', 'newsai', 'tgnotify', 'tgideas', 'tiersrun'];
 const idle = () => new Promise((r) => (window.requestIdleCallback ? window.requestIdleCallback(() => r(), { timeout: 400 }) : setTimeout(r, 40)));
 
 function safeBanner() {
