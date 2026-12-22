@@ -14,6 +14,8 @@ const REPEAT_MS = 24 * 3600e3;
 export async function runCycle(ctx) {
   const now = Number.isFinite(ctx.now) ? ctx.now : Date.now(), memo = ctx.memo || new Map(), out = { checked: 0, opened: [], skipped: [], events: [], errors: [], noFunds: [] };
   const classOf = ctx.classOf || ((m) => (m === 'crypto' ? 'crypto' : 'moex'));
+  const progress = (text) => { try { if (ctx.onProgress) ctx.onProgress({ text, checked: out.checked, total: (ctx.candidates || []).length }); } catch { /* прогресс не должен останавливать торговый цикл */ } };
+  progress('Проверяю открытые виртуальные позиции и стопы/тейки…');
   for (const [cls, a] of Object.entries(ctx.accounts || {})) {
     if (!a || !a.store) continue;
     try {
@@ -46,8 +48,11 @@ export async function runCycle(ctx) {
     await a.store.logDecision({ key: k, kind, at: now, market: c.market, id: c.id, hz: c.hz, text });
     m.set(k, { kind, at: now });
   };
-  for (const c of (ctx.candidates || []).slice(0, ctx.maxCandidates > 0 ? ctx.maxCandidates : 60)) {
-    if (out.opened.length >= maxNew) break;
+  const candidates = (ctx.candidates || []).slice(0, ctx.maxCandidates > 0 ? ctx.maxCandidates : 60);
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (out.opened.length >= maxNew) { progress(`Лимит новых входов достигнут (${maxNew}); завершаю проход…`); break; }
+    progress(`Проверяю ${i + 1} из ${candidates.length}: ${c.name || c.id}, ${c.hz}.`);
     const a = (ctx.accounts || {})[classOf(c.market)];
     if (!a || !a.enabled || !a.store) continue;
     out.checked += 1;
@@ -57,10 +62,12 @@ export async function runCycle(ctx) {
       if (!acct) continue;
       const open = (await a.store.listPositions()).filter((p) => p.status !== 'closed');
       if (cfg.maxOpen > 0 && open.length >= cfg.maxOpen) { out.skipped.push({ market: c.market, id: c.id, hz: c.hz, reason: 'max_open' }); continue; }
+      progress(`Анализирую ${c.name || c.id}: пересчитываю индикаторы и сигнал…`);
       const an = await ctx.analyze(c);
+      progress(`Сверяю ${c.name || c.id}: проверяю цену и условия входа…`);
       const price = await ctx.priceOf(c, an);
       const g = entryGate(an, price, { ...cfg, now });
-      if (!g.ok) { await logSkip(a, c, g.reason, g.text); continue; }
+      if (!g.ok) { progress(`${c.name || c.id}: вход отклонён — ${g.text || g.reason}.`); await logSkip(a, c, g.reason, g.text); continue; }
       const { decision, candles } = buildDecision(an, { name: c.name, price, nowSec: Math.floor(now / 1000), fee: cfg.feeRate });
       const r = openWithLimits(acct, open, decision, candles, { riskPct: cfg.riskPct, allowShort: cfg.allowShort !== false, minNotional: cfg.minNotional, maxNotional: cfg.maxNotional, sizing: cfg.sizing, maxOpen: cfg.maxOpen, lot: ctx.lotOf ? ctx.lotOf(c) : 0, lev: cfg.lev, fundingRate8h: cfg.fundingRate8h });
       if (!r.ok) { await logSkip(a, c, r.reason, r.text); continue; }
@@ -72,10 +79,12 @@ export async function runCycle(ctx) {
         await a.store.commitOpen({ account: r.account, position: r.position, decision: { key: decision.key, market: c.market, id: c.id, hz: c.hz, dir: decision.dir, verdict: an.verdict, strength: an.strength, price } });
       } catch (e) { if (a.cancel) await a.cancel(r.position); throw e; }
       out.opened.push({ key: decision.key, market: c.market, id: c.id, dir: decision.dir, qty: r.position.qty, entry: r.position.entry });
+      progress(`${c.name || c.id}: виртуальная позиция открыта (${decision.dir === 'long' ? 'Long' : 'Short'}).`);
       memo.delete(`${c.market}:${c.id}:${c.hz}`);
     } catch (e) { out.errors.push(`${c.market}:${c.id}: ${e.message}`); }
   }
   for (const a of Object.values(ctx.accounts || {})) { try { if (a && a.sync) await a.sync(); } catch (e) { out.errors.push('sync: ' + e.message); } }
+  progress(`Проход завершён: проверено ${out.checked}, входов ${out.opened.length}, событий выхода ${out.events.length}, ошибок ${out.errors.length}.`);
   return out;
 }
 
