@@ -72,14 +72,23 @@ export function freezeFunds(cab, cls, brokerId, amount, now = Date.now) {
   if (r.error && !r.duplicate) return { ok: false, text: r.error };
   return { ok: true };
 }
+// Позиции автоторговли, проведённые в кабинете (engine/automirror.js) и ещё не закрытые там.
+export function mirroredOpen(state, cls) {
+  const out = [];
+  for (const b of state.brokers) for (const [k, p] of Object.entries(b.positions || {})) if (k.startsWith('auto:') && p.auto && p.auto.cls === cls) out.push(k);
+  return out;
+}
 // finalCash: сколько осталось на виртуальном счёте автоторговли после закрытия позиций; разница с замороженной суммой и есть итог (по Мосбирже он попадает в налоговую базу брокера).
+// Пока в кабинете есть непроведённые закрытия сделок автоторговли, резерв не возвращается: иначе деньги этих сделок вернулись бы дважды. Модуль automirrorrun.js проводит закрытия и повторяет возврат сам.
 export function thawFunds(cab, cls, finalCash, now = Date.now) {
   const r = cab.run((s) => {
     const f = frozenOf(s, cls);
     if (!f) return { error: 'Резерва нет.', missing: true };
+    if (mirroredOpen(s, cls).length) return { error: 'Закрытые сделки автоторговли ещё проводятся в кабинете, возврат денег завершится сам через несколько секунд.', pending: true };
     return closeTrade(s, f.key, { id: freezeId(cls), credit: finalCash, net: finalCash - f.margin, exitPrice: finalCash, ts: now() });
   }, { opId: 'autothaw-' + cls + '-' + now() + '-' + Math.random().toString(36).slice(2, 8), now: now() });
-  if (r.error && !r.duplicate && !r.missing) return { ok: false, text: r.error };
+  if (r.pending && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ig-mirror-thaw', { detail: { cls } }));
+  if (r.error && !r.duplicate && !r.missing) return { ok: false, text: r.error, pending: !!r.pending };
   return { ok: true };
 }
 

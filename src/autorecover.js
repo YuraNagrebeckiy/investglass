@@ -5,11 +5,14 @@
 import { createStore, idbBackend } from './store/simstore.js';
 import { store as cab } from './ledgerstore.js';
 import { frozenOf } from './engine/cabinetlink.js';
+import { mirroredIn } from './engine/automirror.js';
+import './automirrorrun.js'; // проводка сделок автоторговли в кабинет (отключается вместе с этим модулем: ?off=autorecover)
 import { loadCfg, saveCfg } from './engine/autocfg.js';
 import { RUNKEY, SNAPKEY, normalizeCfg, recoverAccounts } from './engine/autorecover.js';
 
 const CLS = ['crypto', 'moex'];
 const reserveOf = (c) => { try { return frozenOf(cab.read(), c); } catch { return null; } };
+const mirroredOf = (c) => { try { return mirroredIn(cab.read(), c); } catch { return []; } };
 const stores = {};
 const getStore = (c) => (stores[c] ||= createStore(idbBackend('investglass-sim-' + c)));
 const note = (v) => { try { localStorage.setItem('ig_recover_last', JSON.stringify({ at: Date.now(), ...v })); } catch { /* нет места */ } };
@@ -29,7 +32,7 @@ function fixCfg() {
 
 if (typeof window !== 'undefined' && typeof localStorage !== 'undefined' && cab) {
   const dropped = fixCfg();
-  recoverAccounts({ reserveOf, getStore, log: async (c, kind, text) => getStore(c).logDecision({ key: 'settings', kind, at: Date.now(), text }) })
+  recoverAccounts({ reserveOf, getStore, mirroredOf, log: async (c, kind, text) => getStore(c).logDecision({ key: 'settings', kind, at: Date.now(), text }) })
     .then(async (res) => {
       for (const c of dropped) { try { await getStore(c).logDecision({ key: 'settings', kind: 'run:off', at: Date.now(), text: 'Счёт выключен при продолжении после перезагрузки: резерв в кабинете не найден.' }); } catch { /* журнал недоступен */ } }
       note({ res, dropped });

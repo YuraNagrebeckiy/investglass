@@ -12,19 +12,26 @@ const CLS = ['crypto', 'moex'];
 const isOpen = (p) => !p.archived && p.status !== 'closed';
 
 // Что делать с классом: reserve: { margin } или null; account: счёт автоторговли или null; positions: все позиции хранилища.
-export function planAccount({ reserve, account, positions }) {
+// mirrored: позиции автоторговли, проведённые в кабинете (engine/automirror.js): по ним счёт и позиции восстанавливаются целиком.
+export function planAccount({ reserve, account, positions, mirrored = [] }) {
   if (!reserve) return { action: 'none', reason: 'резерва в кабинете нет' };
   if (account) return { action: 'ok', reason: 'счёт на месте' };
-  if (!(reserve.margin > 0)) return { action: 'blocked', reason: 'сумма резерва некорректна' };
-  if ((positions || []).some(isOpen)) return { action: 'blocked', reason: 'в базе есть открытые позиции без счёта: деньги по ним неизвестны, нужна проверка вручную' };
+  if (!(reserve.margin > 0) && !mirrored.length) return { action: 'blocked', reason: 'сумма резерва некорректна' };
+  const known = new Set(mirrored.map((m) => m.id));
+  if ((positions || []).some((p) => isOpen(p) && !known.has(p.id))) return { action: 'blocked', reason: 'в базе есть открытые позиции без счёта: деньги по ним неизвестны, нужна проверка вручную' };
   return { action: 'restore', reason: 'счёта нет, открытых позиций нет' };
 }
 
 // Записи для восстановления: закрытые позиции старого счёта помечаются архивными (в итоги нового не входят), счёт создаётся на сумму резерва.
-export function restoreOps({ reserve, positions, cls, now = Date.now() }) {
+// Со счётом восстанавливаются и позиции из кабинета: свободные деньги = резерв, выделено = резерв + залог и комиссии открытых позиций.
+export function restoreOps({ reserve, positions, cls, now = Date.now(), mirrored = [] }) {
+  const invested = mirrored.reduce((a, m) => a + (m.pos.margin > 0 ? m.pos.margin : m.pos.qty * m.pos.entry), 0), fees = mirrored.reduce((a, m) => a + (m.pos.feeIn || 0), 0);
+  const acc = { ...newAccount(reserve.margin + invested + fees, { currency: CURRENCY[cls], now }), cash: reserve.margin, fees };
+  const ids = new Set(mirrored.map((m) => m.id));
   return [
-    ...archivePositions(positions || []).map((p) => ({ op: 'put', store: 'positions', value: p })),
-    { op: 'put', store: 'accounts', value: newAccount(reserve.margin, { currency: CURRENCY[cls], now }) },
+    ...archivePositions((positions || []).filter((p) => !ids.has(p.id))).map((p) => ({ op: 'put', store: 'positions', value: p })),
+    { op: 'put', store: 'accounts', value: acc },
+    ...mirrored.map((m) => ({ op: 'put', store: 'positions', value: { ...m.pos, id: m.id, status: m.pos.status || 'open', archived: false, mirrored: true } })),
   ];
 }
 
@@ -38,17 +45,18 @@ export function normalizeCfg(cfg, reserves) {
 const money = (x, c) => `${Math.round(x * 100) / 100} ${CURRENCY[c]}`;
 
 // deps: { classes, reserveOf(cls), getStore(cls), now(), log(cls, kind, text) }. Повторный запуск ничего не меняет: счёт уже на месте.
-export async function recoverAccounts({ classes = CLS, reserveOf, getStore, now = () => Date.now(), log = async () => {} }) {
+export async function recoverAccounts({ classes = CLS, reserveOf, getStore, now = () => Date.now(), log = async () => {}, mirroredOf = () => [] }) {
   const out = [];
   for (const cls of classes) {
     try {
       const reserve = reserveOf(cls), store = getStore(cls);
       const account = reserve ? await store.getAccount() : null, positions = reserve && !account ? await store.listPositions() : [];
-      const plan = planAccount({ reserve, account, positions });
+      const mirrored = reserve && !account ? mirroredOf(cls) : [];
+      const plan = planAccount({ reserve, account, positions, mirrored });
       if (plan.action === 'restore') {
         if (await store.getAccount()) { out.push({ cls, action: 'ok', reason: 'счёт появился во время проверки' }); continue; }
-        await store.backend.batch(restoreOps({ reserve, positions, cls, now: now() }));
-        await log(cls, 'run:on', `Счёт автоторговли не найден в браузере и создан заново по резерву в кабинете: ${money(reserve.margin, cls)}. Результаты и история прошлого запуска в базе не сохранились; деньги резерва целы и вернутся в кабинет при выключении.`);
+        await store.backend.batch(restoreOps({ reserve, positions, cls, now: now(), mirrored }));
+        await log(cls, 'run:on', `Счёт автоторговли не найден в браузере и создан заново по резерву в кабинете: ${money(reserve.margin, cls)}. Результаты и история прошлого запуска в базе не сохранились; деньги резерва целы и вернутся в кабинет при выключении.${mirrored.length ? ` Открытых позиций восстановлено из кабинета: ${mirrored.length}.` : ''}`);
       } else if (plan.action === 'blocked') {
         await log(cls, 'run:off', `Восстановление счёта не выполнено: ${plan.reason}.`);
       }
