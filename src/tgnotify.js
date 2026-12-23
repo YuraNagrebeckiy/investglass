@@ -1,10 +1,17 @@
-// Уведомления об автоторговле в Telegram: вход и выход виртуальных сделок приходят сообщением от вашего бота.
-// Слушает всплывающие окна автоторговли (alerts.js, блок #toasts), поэтому автоторговлю менять не нужно. Сообщения уходят напрямую с этой страницы в Telegram Bot API,
-// значит работают, пока страница открыта (как и сама автоторговля на статическом сайте). Токен бота по умолчанию хранится в аккаунте (ключ ig_tg), по желанию только на этом устройстве (tg_cfg).
+// Уведомления об автоторговле в Telegram: вход и выход виртуальных сделок приходят сообщением от вашего бота, с графиками, если позиция найдена в хранилище.
+// Слушает всплывающие окна автоторговли (alerts.js, блок #toasts), поэтому автоторговлю менять не нужно. По названию актива из окна ищется открытая (для входа) или недавно закрытая (для выхода) позиция:
+// из неё берутся горизонт, вход, стоп, цель, оценка 0–100 и результат, а графики (старший таймфрейм с историей и основной с RSI и MACD, таймфреймы указаны на графиках) строятся по реальным свечам (tgcharts.js).
+// Если позицию или свечи получить не удалось, уходит прежний текст с пометкой о причине. Сообщения уходят напрямую с этой страницы в Telegram Bot API, значит работают, пока страница открыта (как и сама автоторговля на статическом сайте).
+// Токен бота по умолчанию хранится в аккаунте (ключ ig_tg), по желанию только на этом устройстве (tg_cfg).
 import { TG_DEFAULTS, kindOf, wanted, format, fresh, parseChat, validToken, validChat, explain } from './engine/tgmsg.js';
+import { dealMessage, keyParts } from './engine/tgdeal.js';
+import { tgCharts, loadByTf } from './tgcharts.js';
+import { horizonSpec } from './engine/horizons.js';
+import { createStore, idbBackend } from './store/simstore.js';
+import { svgToPng } from './chartimg.js';
 
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = (s) => String(s ?? '').replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const rd = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
 const cfg = () => ({ ...TG_DEFAULTS, ...(rd('ig_tg') || rd('tg_cfg') || {}) });
 function save(c) {
@@ -32,12 +39,67 @@ async function send(text, c = cfg()) {
   setLast(ok, ok ? 'сообщение отправлено' : why);
   return { ok, why };
 }
+async function photo(c, blob, caption) {
+  const fd = new FormData();
+  fd.append('chat_id', c.chat.trim()); fd.append('photo', blob, 'chart.png');
+  if (caption) fd.append('caption', caption);
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 45000);
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${c.token.trim()}/sendPhoto`, { method: 'POST', body: fd, signal: ctl.signal });
+    const j = await r.json().catch(() => null);
+    if (!j || !j.ok) throw new Error((j && j.description) || 'Telegram ответил ошибкой ' + r.status);
+    return j.result;
+  } catch (e) { throw new Error(e.name === 'AbortError' ? 'Telegram не ответил за 45 с' : e.message === 'Failed to fetch' ? 'api.telegram.org не открывается из этой сети' : e.message); } finally { clearTimeout(t); }
+}
+
+// Позиция по названию актива из окна автоторговли: для входа открытая, для выхода закрытая; берётся самая свежая.
+const stores = {};
+const store = (cls) => (stores[cls] ||= createStore(idbBackend('investglass-sim-' + cls)));
+async function findPosition(kind, text) {
+  const id = String(text || '').split(/[\s:]/)[0], found = [];
+  if (!id) return null;
+  for (const cls of ['crypto', 'moex']) {
+    try {
+      for (const p of await store(cls).listPositions()) {
+        if (String(p.id || '').split(':')[1] !== id) continue;
+        if (kind === 'entry' ? p.status === 'closed' : p.status !== 'closed') continue;
+        found.push(p);
+      }
+    } catch { /* хранилище этого класса недоступно */ }
+  }
+  const at = (p) => p.exitT || p.entryT || p.openT || p.t || 0;
+  found.sort((a, b) => at(b) - at(a));
+  return found[0] || null;
+}
+async function sendDeal(kind, title, text, c) {
+  const base = format(kind, title, text);
+  let p = null;
+  try { p = await findPosition(kind, text); } catch { /* уйдёт обычный текст */ }
+  if (!p) return send(base, c);
+  const { market, id, hz } = keyParts(p);
+  let ch = { svgs: [], why: '', tfs: '' };
+  try {
+    const spec = horizonSpec(market, hz), byTf = await loadByTf(market, id, spec), fin = Number.isFinite;
+    ch = tgCharts({ name: id, dir: p.dir, plan: { entry: p.entry, stop: fin(p.stop0) ? p.stop0 : p.stop, tp: fin(p.tp0) ? p.tp0 : p.tp }, spec, byTf, exitPrice: kind === 'exit' ? p.exit : null });
+  } catch (e) { ch = { svgs: [], why: e.message, tfs: '' }; }
+  let ok = false, why = ch.why;
+  if (ch.svgs.length) {
+    try {
+      const pngs = await Promise.all(ch.svgs.map((s) => svgToPng(s)));
+      await photo(c, pngs[0], dealMessage(kind, p, { base, tfs: ch.tfs }));
+      ok = true;
+      for (const b of pngs.slice(1)) { try { await photo(c, b, ''); } catch { /* второй график не обязателен */ } }
+    } catch (e) { why = e.message; }
+  }
+  if (ok) { setLast(true, 'сообщение с графиками отправлено'); return { ok: true, why: '' }; }
+  return send(dealMessage(kind, p, { base, why: why || 'причина неизвестна' }), c);
+}
 let chain = Promise.resolve();
 const sent = new Map();
 function onToast(el) {
   const title = el.firstChild ? el.firstChild.textContent : '', text = el.lastChild ? el.lastChild.textContent : '', kind = kindOf(title), c = cfg();
   if (!wanted(kind, c) || !fresh(sent, title + '|' + text)) return;
-  chain = chain.then(() => send(format(kind, title, text), c)).then(() => draw()).catch(() => {});
+  chain = chain.then(() => (kind === 'entry' || kind === 'exit' ? sendDeal(kind, title, text, c) : send(format(kind, title, text), c))).then(() => draw()).catch(() => {});
 }
 function watchToasts() {
   const box = $('toasts');
@@ -51,7 +113,7 @@ function draw() {
   if (!box) return;
   const c = cfg(), last = rd('tg_last');
   box.innerHTML = `<details><summary><b>Telegram</b> <span class="hint">уведомления о сделках автоторговли: ${c.on && validToken(c.token) && validChat(c.chat) ? 'включены' : 'выключены'}</span></summary>
-  <p class="hint">Бот присылает сообщение, когда автоторговля открывает или закрывает виртуальную сделку. Работает, пока страница открыта. 1) В Telegram откройте @BotFather, создайте бота и скопируйте токен. 2) Напишите своему боту любое сообщение. 3) Вставьте токен и нажмите «Найти мой чат». ${c.cloud ? 'Токен хранится в вашем аккаунте и подтягивается на других устройствах (в Google Таблице, как и остальные данные аккаунта).' : 'Токен хранится только на этом устройстве.'}</p>
+  <p class="hint">Бот присылает сообщение, когда автоторговля открывает или закрывает виртуальную сделку: с заголовком (название, #тикер, направление, горизонт), планом сделки, оценкой и двумя графиками (старший таймфрейм с историей и основной с RSI и MACD). Работает, пока страница открыта. 1) В Telegram откройте @BotFather, создайте бота и скопируйте токен. 2) Напишите своему боту любое сообщение. 3) Вставьте токен и нажмите «Найти мой чат». ${c.cloud ? 'Токен хранится в вашем аккаунте и подтягивается на других устройствах (в Google Таблице, как и остальные данные аккаунта).' : 'Токен хранится только на этом устройстве.'}</p>
   <div class="row"><input type="password" id="tgTok" placeholder="Токен бота (123456:AA…)" autocomplete="off" value="${esc(c.token)}"><input type="text" id="tgChat" placeholder="Номер чата" inputmode="numeric" value="${esc(c.chat)}" style="max-width:150px"><button class="mini" id="tgFind"${busy ? ' disabled' : ''}>Найти мой чат</button></div>
   <div class="row"><label><input type="checkbox" id="tgOn"${c.on ? ' checked' : ''}> Присылать в Telegram</label><label><input type="checkbox" id="tgEn"${c.entries ? ' checked' : ''}> Входы</label><label><input type="checkbox" id="tgEx"${c.exits ? ' checked' : ''}> Выходы</label><label><input type="checkbox" id="tgSv"${c.service ? ' checked' : ''}> Служебные (нет денег, выключение)</label><label><input type="checkbox" id="tgCl"${c.cloud ? ' checked' : ''}> Хранить в аккаунте</label></div>
   <div class="row"><button class="btn sm" id="tgSave">Сохранить</button><button class="btn sm ghost" id="tgTest"${busy ? ' disabled' : ''}>Отправить проверку</button></div>
