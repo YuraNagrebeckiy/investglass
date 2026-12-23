@@ -2,13 +2,29 @@
 // Индикаторы берутся из indicators.js и signal.js (volumeRatio), собственных реализаций EMA, RSI, MACD и ATR здесь нет.
 // Недостаток истории не превращается в нейтральный сигнал: при нехватке данных у основного или подтверждающего таймфрейма вердикт NO_TRADE с причиной.
 // Версия 1: тренд (EMA), импульс (MACD), перегрев (RSI), ATR, относительный объём, качество данных. Структура, уровни и фундамент подключаются отдельными шагами.
+// Для направленного вердикта (LONG или SHORT) дополнительно считаются структура рынка, уровни и ADX по закрытым свечам основного таймфрейма (res.ext). Вердикт они не меняют: их использует проверка входа (entrygate.js) и снимок условий входа.
 import { ema, rsi, macd, atr, last } from './indicators.js';
 import { volumeRatio } from './signal.js';
 import { horizonSpec, THRESH, HORIZON_KEYS, TF_SEC, CORE_VERSION } from './horizons.js';
 import { resample4h } from './resample.js';
+import { structureCheck } from './structure.js';
+import { levelsFrom } from './sr.js';
+import { adxLast } from './adx.js';
 
 const fin = Number.isFinite;
 const LV = { green: 1, yellow: 0, red: -1 };
+// Длина свинга для структуры по горизонтам: те же значения, что в scan.js (HZ.struct) и assess.js.
+const STRUCT_LEN = { short: 3, mid: 5, long: 10 };
+
+// Структура, уровни и ADX по закрытым свечам основного таймфрейма. Любая ошибка расчёта даёт null для этой части и не ломает ядро.
+export function extrasOf(cs, dir, hz) {
+  if (!cs || !cs.length || !dir) return null;
+  const out = { struct: null, levels: null, adx: null };
+  try { out.struct = structureCheck(cs, dir, { len: STRUCT_LEN[hz] }); } catch { /* структура не посчитана */ }
+  try { out.levels = levelsFrom(cs); } catch { /* уровни не посчитаны */ }
+  try { out.adx = adxLast(cs); } catch { /* ADX не посчитан */ }
+  return out;
+}
 
 // Закрытые свечи. Признак closed источника главнее. Для производных свечей используется end. Если признака нет, свеча считается формирующейся до конца своего периода.
 export function closedOnly(cs, tf, nowMs) {
@@ -54,6 +70,7 @@ export function analyzeHorizon(input) {
   if (spec.unsupported) return { ...base, verdict: 'NO_TRADE', dir: null, strength: 0, quality: { status: 'unsupported', reasons: [spec.reason], tfs: {} }, tfs: {}, scores: {}, plan: null, reasons: [spec.reason], signature: 'unsupported' };
   const roleOf = { [spec.roles.primary]: 'primary', [spec.roles.confirm]: 'confirm', [spec.roles.entry]: 'entry' };
   const q = { status: 'ok', reasons: [], tfs: {} }, tfs = {}, limited = [], broken = [];
+  let primaryCs = null;
   for (const tf of spec.tfs) {
     const role = roleOf[tf], info = { role, bars: 0, dropped: 0, closedKnown: true, derived: null };
     q.tfs[tf] = info;
@@ -62,6 +79,7 @@ export function analyzeHorizon(input) {
     if (!raw || !raw.length) { (role === 'entry' ? limited : broken).push(`нет свечей ${tf} (${role === 'primary' ? 'основной' : role === 'confirm' ? 'подтверждение' : 'уточнение входа'})`); continue; }
     const cl = closedOnly(raw, tf, now);
     info.dropped = cl.dropped; info.closedKnown = cl.known; info.bars = cl.candles.length;
+    if (role === 'primary') primaryCs = cl.candles;
     if (!cl.known) limited.push(`${tf}: признака закрытия свечи нет, определено по времени`);
     if (info.derived) limited.push(`${tf}: построен из ${info.derived}`);
     if (meta[tf] && meta[tf].closeOnly) { (role === 'entry' ? limited : broken).push(`${tf}: источник даёт только цену закрытия, ATR и объём недостоверны`); continue; }
@@ -105,6 +123,7 @@ export function analyzeHorizon(input) {
   const strong = res.scores[dir] >= THRESH.strong && allGreen(C.lights[dir]) && !(E && anyRed(E.lights[dir]));
   res.verdict = (strong ? 'STRONG_' : '') + dir.toUpperCase();
   res.reasons = [`основной ${spec.roles.primary}: все три индикатора зелёные`, `подтверждение ${spec.roles.confirm}: красных нет${allGreen(C.lights[dir]) ? ', все зелёные' : ''}`, E ? `уточнение входа ${spec.roles.entry}: ${anyRed(E.lights[dir]) ? 'есть красный индикатор' : 'против сделки нет'}` : 'уточнение входа недоступно'];
+  res.ext = extrasOf(primaryCs, dir, hz);
   return res;
 }
 
@@ -114,6 +133,6 @@ export function analyzeAll(input) {
   for (const hz of HORIZON_KEYS) out[hz] = analyzeHorizon({ ...input, hz });
   const side = (r) => (/LONG/.test(r.verdict) ? 'Long' : /SHORT/.test(r.verdict) ? 'Short' : null), names = { short: 'краткосрок', mid: 'среднесрок', long: 'долгосрок' };
   const sides = HORIZON_KEYS.map((h) => [h, side(out[h])]).filter(([, s]) => s);
-  out.conflicts = new Set(sides.map(([, s]) => s)).size > 1 ? [`Горизонты расходятся: ${sides.map(([h, s]) => names[h] + ' ' + s).join(', ')}.`] : [];
+  out.conflicts = new Set(sides.map(([, s]) => s)).size > 1 ? [`Горизонты расхождаются: ${sides.map(([h, s]) => names[h] + ' ' + s).join(', ')}.`] : [];
   return out;
 }
