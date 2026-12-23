@@ -1,6 +1,6 @@
 // Цикл автоторговли: один проход по счетам и кандидатам. Всё внешнее (хранилища, анализ, цены, свечи) передаётся снаружи, поэтому логика проверяется тестами без браузера.
 // За проход: (1) открытые позиции прокручиваются по свечам и закрываются по стопу или тейку, (2) каждый кандидат пересчитывается ядром, проходит правила
-// «идеального входа» (entrygate.js) и лимиты суммы (autotrade.js), после чего позиция открывается виртуально. Деньги не настоящие.
+// «идеального входа» (entrygate.js, включая оценку 0–100 из score100.js) и лимиты суммы (autotrade.js), после чего позиция открывается виртуально. Деньги не настоящие.
 import { entryGate, buildDecision } from './entrygate.js';
 import { openWithLimits } from './autotrade.js';
 import { settle, marginOf } from './simulator.js';
@@ -68,7 +68,7 @@ export async function runCycle(ctx) {
       const price = await ctx.priceOf(c, an);
       const g = entryGate(an, price, { ...cfg, now });
       if (!g.ok) { progress(`${c.name || c.id}: вход отклонён — ${g.text || g.reason}.`); await logSkip(a, c, g.reason, g.text); continue; }
-      const { decision, candles } = buildDecision(an, { name: c.name, price, nowSec: Math.floor(now / 1000), fee: cfg.feeRate });
+      const { decision, candles } = buildDecision(an, { name: c.name, price, nowSec: Math.floor(now / 1000), fee: cfg.feeRate, gate: g });
       const r = openWithLimits(acct, open, decision, candles, { riskPct: cfg.riskPct, allowShort: cfg.allowShort !== false, minNotional: cfg.minNotional, maxNotional: cfg.maxNotional, sizing: cfg.sizing, maxOpen: cfg.maxOpen, maxSameDir: cfg.maxSameDir, lot: ctx.lotOf ? ctx.lotOf(c) : 0, lev: cfg.lev, fundingRate8h: cfg.fundingRate8h });
       if (!r.ok) { await logSkip(a, c, r.reason, r.text); continue; }
       if (a.reserve) {
@@ -76,9 +76,9 @@ export async function runCycle(ctx) {
         if (!f.ok) { out.noFunds.push({ market: c.market, id: c.id, text: f.text }); await logSkip(a, c, 'no_funds', f.text); continue; }
       }
       try {
-        await a.store.commitOpen({ account: r.account, position: r.position, decision: { key: decision.key, market: c.market, id: c.id, hz: c.hz, dir: decision.dir, verdict: an.verdict, strength: an.strength, price } });
+        await a.store.commitOpen({ account: r.account, position: r.position, decision: { key: decision.key, market: c.market, id: c.id, hz: c.hz, dir: decision.dir, verdict: an.verdict, strength: an.strength, score: g.score != null ? g.score : null, price } });
       } catch (e) { if (a.cancel) await a.cancel(r.position); throw e; }
-      out.opened.push({ key: decision.key, market: c.market, id: c.id, dir: decision.dir, qty: r.position.qty, entry: r.position.entry });
+      out.opened.push({ key: decision.key, market: c.market, id: c.id, dir: decision.dir, qty: r.position.qty, entry: r.position.entry, score: g.score != null ? g.score : null });
       progress(`${c.name || c.id}: виртуальная позиция открыта (${decision.dir === 'long' ? 'Long' : 'Short'}).`);
       memo.delete(`${c.market}:${c.id}:${c.hz}`);
     } catch (e) { out.errors.push(`${c.market}:${c.id}: ${e.message}`); }

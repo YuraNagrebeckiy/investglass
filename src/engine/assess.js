@@ -1,6 +1,6 @@
 // Единая точка входа для уровней WATCH / POTENTIAL / TOP: считает ядро (analyzer.js), добавляет ADX, структуру и уровни на основном таймфрейме и применяет те же правила входа (entryGate), что и автоторговля.
 // Telegram, панель отбора и автоторговля должны вызывать именно эту функцию, тогда расхождений между ними быть не может.
-// input: как у analyzeHorizon ({ market, id, byTf, meta, hz, now, fee }). o: { price, quoteAt, news, gateCfg } (gateCfg это настройки автоторговли, чтобы решение входа совпадало).
+// input: как у analyzeHorizon ({ market, id, byTf, meta, hz, now, fee }). o: { price, quoteAt, news, gateCfg } (gateCfg это настройки автоторговли, чтобы решение входа совпадало; news попадает и в оценку 0–100: новости против дают отказ).
 import { analyzeHorizon, closedOnly } from './analyzer.js';
 import { horizonSpec, THRESH } from './horizons.js';
 import { resample4h } from './resample.js';
@@ -23,6 +23,6 @@ export function assess(input, o = {}) {
   const cs = raw && raw.length ? closedOnly(raw, p, now).candles : [];
   const extras = cs.length ? { adx: adxLast(cs), struct: structureCheck(cs, dir, STRUCT[input.hz]), levels: levelsFrom(cs) } : {};
   const price = Number.isFinite(o.price) && o.price > 0 ? o.price : null;
-  const gate = price ? entryGate(an, price, { ...(o.gateCfg || {}), now }) : null;
+  const gate = price ? entryGate(an, price, { ...(o.gateCfg || {}), now, news: o.news || null }) : null;
   return classify(an, { now, price, quoteAt: o.quoteAt, news: o.news, gate, thresh: THRESH, ...extras });
 }
