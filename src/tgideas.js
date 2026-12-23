@@ -1,13 +1,17 @@
-// Лучшие идеи в Telegram: график, оценка качества, история актива, новости, торговый план и расчёт на суммы. Использует результаты «Общего анализа» (кэш overview.js), отдельного расчёта нет.
+// Лучшие идеи в Telegram: графики, оценка качества, история актива, новости, торговый план и расчёт на суммы. Использует результаты «Общего анализа» (кэш overview.js), отдельного расчёта нет.
+// Графики те же, что рисует приложение (engine/ideachart.js и engine/svgchart.js): график идеи со входом, стопом, тейком, уровнями, структурой, EMA ядра и сценарием, затем свечи с RSI и MACD. Они переводятся в PNG (chartimg.js).
 // Работает, пока страница открыта. Токен и чат берутся из блока «Telegram» (tgnotify.js). Настройки идей хранятся в аккаунте (ключ ig_tgi), список отправленных только на устройстве (tgi_sent).
 import { cachedFor } from './overview.js';
 import { HZS } from './engine/watch.js';
 import { backtest } from './engine/backtest.js';
 import { PRESETS } from './engine/signal.js';
-import { IDEA_DEFAULTS, HZ_NAME, histSummary, pick, shouldSend, staleKeys, card, keyOf, px } from './engine/ideas.js';
+import { IDEA_DEFAULTS, HZ_NAME, histSummary, pick, shouldSend, staleKeys, card, keyOf } from './engine/ideas.js';
 import { validToken, validChat } from './engine/tgmsg.js';
 import { horizonSpec } from './engine/horizons.js';
-import { ema, EMA_COLORS } from './engine/svgchart.js';
+import { ideaChart } from './engine/ideachart.js';
+import { candleChart } from './engine/svgchart.js';
+import { levelsFrom } from './engine/sr.js';
+import { svgToPng } from './chartimg.js';
 
 const $ = (id) => document.getElementById(id);
 const rd = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
@@ -34,34 +38,25 @@ const form = (o) => { const f = new FormData(); for (const [k, v] of Object.entr
 function emaPeriods(r) {
   try { const p = horizonSpec(r.market, r.horizon).ema; return Array.isArray(p) ? p : []; } catch { return []; }
 }
+const clean = (arr) => (arr || []).map((c) => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c })).filter((c) => [c.o, c.h, c.l, c.c].every(Number.isFinite));
+const fmtX = (tf) => (c) => {
+  const d = new Date(c.t > 1e12 ? c.t : c.t * 1000);
+  return /^(1d|1w|1M)/.test(String(tf)) ? d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit' }) : d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+};
 
-// График на реальных свечах основного таймфрейма: вход, стоп, тейк, опорный свинг и скользящие средние ядра.
-function chart(r) {
-  const all = r.main || [], cs = all.slice(-90), W = 900, H = 520, L = 12, R = 120, T = 36, B = 20;
-  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-  const g = cv.getContext('2d'), sup = r.structure && r.structure.support, lv = [r.price, r.stop, r.tp, sup].filter((x) => Number.isFinite(+x));
-  const hi = Math.max(...cs.map((c) => c.h), ...lv), lo = Math.min(...cs.map((c) => c.l), ...lv), pad = (hi - lo) * 0.06, y = (v) => T + ((hi + pad - v) / (hi - lo + 2 * pad)) * (H - T - B), step = (W - L - R) / Math.max(cs.length, 1);
-  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
-  g.fillStyle = '#111'; g.font = 'bold 18px sans-serif'; g.fillText(`${r.name} ${r.dir === 'long' ? 'Long' : 'Short'} · ${r.mainTf} · ${HZ_NAME[r.horizon] || ''}`, L, 24);
-  cs.forEach((c, i) => { const x = L + i * step + step / 2, up = c.c >= c.o; g.strokeStyle = g.fillStyle = up ? '#2e7d32' : '#c62828'; g.beginPath(); g.moveTo(x, y(c.h)); g.lineTo(x, y(c.l)); g.stroke(); const a = y(Math.max(c.o, c.c)), b = y(Math.min(c.o, c.c)); g.fillRect(x - Math.max(step * 0.35, 1), a, Math.max(step * 0.7, 2), Math.max(b - a, 1)); });
-  const periods = emaPeriods(r), closes = all.map((c) => c.c);
-  if (periods.length) {
-    g.save(); g.beginPath(); g.rect(L, T, W - L - R, H - T - B); g.clip(); g.lineWidth = 1.6; g.setLineDash([]);
-    periods.forEach((p, k) => {
-      g.strokeStyle = EMA_COLORS[k % EMA_COLORS.length]; g.beginPath();
-      let on = false;
-      ema(closes, p).slice(-cs.length).forEach((v, i) => { if (v === null) return; const x = L + i * step + step / 2; if (on) g.lineTo(x, y(v)); else { g.moveTo(x, y(v)); on = true; } });
-      g.stroke();
-    });
-    g.restore();
-    g.font = 'bold 13px sans-serif';
-    let lx = W - R + 20;
-    for (let k = periods.length - 1; k >= 0; k--) { const t = `EMA ${periods[k]}`; lx -= g.measureText(t).width; g.fillStyle = EMA_COLORS[k % EMA_COLORS.length]; g.fillText(t, lx, 24); lx -= 12; }
-  }
-  const line = (v, col, label, dash) => { if (!Number.isFinite(+v)) return; g.strokeStyle = g.fillStyle = col; g.setLineDash(dash ? [6, 5] : []); g.lineWidth = 1.5; g.beginPath(); g.moveTo(L, y(v)); g.lineTo(W - R + 6, y(v)); g.stroke(); g.setLineDash([]); g.font = '13px sans-serif'; g.fillText(`${label} ${px(v)}`, W - R + 8, y(v) + 4); };
-  line(r.tp, '#2e7d32', 'Тейк'); line(r.price, '#1565c0', 'Вход'); line(r.stop, '#c62828', 'Стоп'); line(sup, '#6d4c41', 'Опора', true);
-  g.fillStyle = '#666'; g.font = '12px sans-serif'; g.fillText('Учебный расчёт на реальных свечах, не рекомендация', L, H - 5);
-  return new Promise((res) => cv.toBlob(res, 'image/png'));
+// Графики по реальным свечам основного таймфрейма идеи: график идеи со всеми слоями и свечи с RSI и MACD. Возвращает графики и причину, если их нет.
+function chartsFor(r) {
+  try {
+    const cs = clean(r.main), tf = r.mainTf;
+    if (cs.length < 10) return { svgs: [], why: `нет свечей ${tf} для графика (получено ${cs.length})` };
+    const xl = fmtX(tf), emas = emaPeriods(r), title = `${r.name}, ${tf}`;
+    const layers = { entry: true, stop: true, tp: true, sr: true, ema: true, swings: true, bos: true, ob: true, fvg: true };
+    const one = ideaChart({ candles: cs, dir: r.dir, entry: r.price, stop: r.stop, tp: r.tp, sr: levelsFrom(cs), show: 90, offset: 0, ema: emas, xlabel: xl, title: 'График идеи ' + title, layers });
+    const levels = [{ v: r.price, label: 'Вход', color: '#8b949e' }, { v: r.stop, label: 'Стоп', color: '#f85149' }, { v: r.tp, label: 'Цель', color: '#2ea043' }];
+    const two = candleChart({ candles: cs, show: 90, ema: emas, levels, rsi: true, macd: true, xlabel: xl, title: 'График ' + title });
+    const svgs = [one, two].filter(Boolean);
+    return svgs.length ? { svgs, why: '' } : { svgs, why: 'график не нарисовался' };
+  } catch (e) { return { svgs: [], why: 'ошибка рисования: ' + e.message }; }
 }
 function histOf(r) {
   try {
@@ -79,14 +74,20 @@ async function newsOf(r) {
 }
 
 async function send(idea, place, newsLines, now) {
-  const c = card(idea, { place, news: newsLines, now }), t = tg();
-  let msgId = null;
-  try {
-    const blob = await chart(idea.r);
-    const m = await call('sendPhoto', form({ chat_id: t.chat.trim(), photo: blob, caption: c.caption }));
-    msgId = m.message_id;
-  } catch (e) { say(false, 'график не отправлен: ' + e.message); }
-  const m2 = await call('sendMessage', form({ chat_id: t.chat.trim(), text: c.text, reply_to_message_id: msgId, disable_web_page_preview: 'true' }));
+  const c = card(idea, { place, news: newsLines, now }), t = tg(), chat = t.chat.trim();
+  let msgId = null, why = '';
+  const ch = chartsFor(idea.r);
+  why = ch.why;
+  if (ch.svgs.length) {
+    try {
+      const pngs = await Promise.all(ch.svgs.map((s) => svgToPng(s)));
+      const m = await call('sendPhoto', form({ chat_id: chat, photo: pngs[0], caption: c.caption }));
+      msgId = m.message_id;
+      for (const bl of pngs.slice(1)) { try { await call('sendPhoto', form({ chat_id: chat, photo: bl, reply_to_message_id: msgId })); } catch (e) { say(false, 'второй график не отправлен: ' + e.message); } }
+    } catch (e) { why = e.message; say(false, 'график не отправлен: ' + e.message); }
+  }
+  const text = msgId ? c.text : (c.text + `\n\n⚠ График не отправлен: ${why || 'причина неизвестна'}`).slice(0, 4000);
+  const m2 = await call('sendMessage', form({ chat_id: chat, text, reply_to_message_id: msgId, disable_web_page_preview: 'true' }));
   return msgId || m2.message_id;
 }
 
@@ -134,7 +135,7 @@ function draw() {
   if (!box) return;
   const o = cfg(), last = rd('tgi_last');
   box.innerHTML = `<details><summary><b>Лучшие идеи в Telegram</b> <span class="hint">${o.on ? 'включены' : 'выключены'}</span></summary>
-  <p class="hint">Раз в проход просмотра в чат уходят до ${o.max} лучших идей: график со входом, стопом, тейком и опорой, оценка качества 0–100 (это не вероятность), история этого актива на таких сигналах, новости, план и расчёт на суммы. «Топ» проходит жёсткие критерии и считается с коэффициентом ×1,5. Если сигнал пропал, карточка помечается устаревшей. Работает, пока страница открыта; токен и чат берутся из блока «Telegram».</p>
+  <p class="hint">Раз в проход просмотра в чат уходят до ${o.max} лучших идей: два графика приложения (график идеи со входом, стопом, тейком, уровнями, структурой и EMA, затем свечи с RSI и MACD), оценка качества 0–100 (это не вероятность), история этого актива на таких сигналах, новости, план и расчёт на суммы. «Топ» проходит жёсткие критерии и считается с коэффициентом ×1,5. Если сигнал пропал, карточка помечается устаревшей. Работает, пока страница открыта; токен и чат берутся из блока «Telegram».</p>
   ${ready() ? '' : '<p class="hint" style="color:var(--bad)">Сначала заполните токен и чат в блоке «Telegram».</p>'}
   <div class="row"><label><input type="checkbox" id="tgiOn"${o.on ? ' checked' : ''}> Присылать идеи</label><label><input type="checkbox" id="tgiTop"${o.topOnly ? ' checked' : ''}> Только топ</label>${HZS.map((k) => `<label><input type="checkbox" data-h="${k}"${o.hz[k] ? ' checked' : ''}> ${HZ_NAME[k]}</label>`).join('')}</div>
   <div class="row"><label>Мин. оценка <input type="number" id="tgiMin" min="0" max="100" value="${o.minScore}" style="width:70px"></label><label>Идей за проход <input type="number" id="tgiMax" min="1" max="10" value="${o.max}" style="width:60px"></label><label>Пауза повтора, ч <input type="number" id="tgiCd" min="1" max="72" value="${o.cooldownH}" style="width:60px"></label></div>

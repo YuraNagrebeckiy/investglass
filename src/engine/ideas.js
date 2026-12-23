@@ -8,6 +8,8 @@ const fin = Number.isFinite, clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const LIGHT = { green: 'зелёный', yellow: 'жёлтый', red: 'красный' };
 export const nf = (x, d = 2) => (fin(x) ? new Intl.NumberFormat('ru-RU', { maximumFractionDigits: d }).format(x) : '—');
 export const px = (x) => (fin(+x) ? (Math.abs(x) >= 100 ? nf(x, 2) : Math.abs(x) >= 1 ? nf(x, 4) : (+x).toPrecision(4).replace('.', ',')) : '—');
+// Хештег по тикеру для поиска истории в Telegram: без суффикса -USDT, только буквы, цифры и подчёркивание.
+export const tagOf = (id) => String(id || '').replace(/-USDT$/i, '').replace(/[^\p{L}\p{N}_]/gu, '_');
 
 export function histSummary(bt) {
   if (!bt || !bt.n) return { n: 0, wins: 0, winRate: null, avgR: null, small: true };
@@ -75,7 +77,7 @@ const sgn = (x) => (x > 0 ? '+' : x < 0 ? '−' : '') + nf(Math.abs(x), 2);
 export function card(idea, extra = {}) {
   const { r, hz, hist, tier: t, score: sc, parts, rating } = idea, side = r.dir === 'long' ? 'Long' : 'Short', cur = currencyOf(r.market);
   const when = new Date(extra.now || Date.now()).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-  const head = `${t === 'top' ? '🏆 ТОП' : '🟢 Идея'}${extra.place ? ' #' + extra.place : ''} · ${r.name} ${side} · ${MARKET_NAME[r.market] || r.market} · ${HZ_NAME[hz]}`;
+  const head = `${t === 'top' ? '🏆 ТОП' : '🟢 Идея'}${extra.place ? ' #' + extra.place : ''} · ${r.name} (#${tagOf(r.id)}) · ${side} · ${MARKET_NAME[r.market] || r.market} · ${HZ_NAME[hz]}`;
   const histLine = hist && hist.n ? `История этого актива на таких сигналах: ${hist.wins} из ${hist.n} прибыльных (${nf(hist.winRate * 100, 0)} %), средний результат ${sgn(hist.avgR)}R${hist.small ? ', выборка малая' : ''}.` : 'История этого актива: сигналов для оценки недостаточно.';
   const caption = [head, `Оценка качества ${sc}/100${t === 'top' ? ` × ${TOP_MULT} = рейтинг ${nf(rating, 1)}` : ''} (это не вероятность)`, `Вход ${px(r.price)} · Стоп ${px(r.stop)} · Тейк ${px(r.tp)} · R:R ${nf(r.rr, 2)}`, histLine, 'Виртуальный расчёт, не рекомендация.'].join('\n').slice(0, 1000);
   const rows = Object.entries(r.detail || {}).map(([tf, l]) => `${tf}: EMA ${LIGHT[l.ema] || '—'}, MACD ${LIGHT[l.macd] || '—'}, RSI ${nf(l.rsiValue, 0)} (${LIGHT[l.rsi] || '—'})`);
