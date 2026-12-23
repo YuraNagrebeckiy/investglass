@@ -6,6 +6,8 @@ import { backtest } from './engine/backtest.js';
 import { PRESETS } from './engine/signal.js';
 import { IDEA_DEFAULTS, HZ_NAME, histSummary, pick, shouldSend, staleKeys, card, keyOf, px } from './engine/ideas.js';
 import { validToken, validChat } from './engine/tgmsg.js';
+import { horizonSpec } from './engine/horizons.js';
+import { ema, EMA_COLORS } from './engine/svgchart.js';
 
 const $ = (id) => document.getElementById(id);
 const rd = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
@@ -28,15 +30,34 @@ async function call(method, body) {
 }
 const form = (o) => { const f = new FormData(); for (const [k, v] of Object.entries(o)) if (v != null) f.append(k, v); return f; };
 
-// График на реальных свечах основного таймфрейма: вход, стоп, тейк, опорный свинг.
+// Периоды EMA, по которым решает ядро для этого горизонта (engine/horizons.js); если не определились, линии не рисуются.
+function emaPeriods(r) {
+  try { const p = horizonSpec(r.market, r.horizon).ema; return Array.isArray(p) ? p : []; } catch { return []; }
+}
+
+// График на реальных свечах основного таймфрейма: вход, стоп, тейк, опорный свинг и скользящие средние ядра.
 function chart(r) {
-  const cs = (r.main || []).slice(-90), W = 900, H = 520, L = 12, R = 120, T = 36, B = 20;
+  const all = r.main || [], cs = all.slice(-90), W = 900, H = 520, L = 12, R = 120, T = 36, B = 20;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d'), sup = r.structure && r.structure.support, lv = [r.price, r.stop, r.tp, sup].filter((x) => Number.isFinite(+x));
   const hi = Math.max(...cs.map((c) => c.h), ...lv), lo = Math.min(...cs.map((c) => c.l), ...lv), pad = (hi - lo) * 0.06, y = (v) => T + ((hi + pad - v) / (hi - lo + 2 * pad)) * (H - T - B), step = (W - L - R) / Math.max(cs.length, 1);
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
   g.fillStyle = '#111'; g.font = 'bold 18px sans-serif'; g.fillText(`${r.name} ${r.dir === 'long' ? 'Long' : 'Short'} · ${r.mainTf} · ${HZ_NAME[r.horizon] || ''}`, L, 24);
   cs.forEach((c, i) => { const x = L + i * step + step / 2, up = c.c >= c.o; g.strokeStyle = g.fillStyle = up ? '#2e7d32' : '#c62828'; g.beginPath(); g.moveTo(x, y(c.h)); g.lineTo(x, y(c.l)); g.stroke(); const a = y(Math.max(c.o, c.c)), b = y(Math.min(c.o, c.c)); g.fillRect(x - Math.max(step * 0.35, 1), a, Math.max(step * 0.7, 2), Math.max(b - a, 1)); });
+  const periods = emaPeriods(r), closes = all.map((c) => c.c);
+  if (periods.length) {
+    g.save(); g.beginPath(); g.rect(L, T, W - L - R, H - T - B); g.clip(); g.lineWidth = 1.6; g.setLineDash([]);
+    periods.forEach((p, k) => {
+      g.strokeStyle = EMA_COLORS[k % EMA_COLORS.length]; g.beginPath();
+      let on = false;
+      ema(closes, p).slice(-cs.length).forEach((v, i) => { if (v === null) return; const x = L + i * step + step / 2; if (on) g.lineTo(x, y(v)); else { g.moveTo(x, y(v)); on = true; } });
+      g.stroke();
+    });
+    g.restore();
+    g.font = 'bold 13px sans-serif';
+    let lx = W - R + 20;
+    for (let k = periods.length - 1; k >= 0; k--) { const t = `EMA ${periods[k]}`; lx -= g.measureText(t).width; g.fillStyle = EMA_COLORS[k % EMA_COLORS.length]; g.fillText(t, lx, 24); lx -= 12; }
+  }
   const line = (v, col, label, dash) => { if (!Number.isFinite(+v)) return; g.strokeStyle = g.fillStyle = col; g.setLineDash(dash ? [6, 5] : []); g.lineWidth = 1.5; g.beginPath(); g.moveTo(L, y(v)); g.lineTo(W - R + 6, y(v)); g.stroke(); g.setLineDash([]); g.font = '13px sans-serif'; g.fillText(`${label} ${px(v)}`, W - R + 8, y(v) + 4); };
   line(r.tp, '#2e7d32', 'Тейк'); line(r.price, '#1565c0', 'Вход'); line(r.stop, '#c62828', 'Стоп'); line(sup, '#6d4c41', 'Опора', true);
   g.fillStyle = '#666'; g.font = '12px sans-serif'; g.fillText('Учебный расчёт на реальных свечах, не рекомендация', L, H - 5);
