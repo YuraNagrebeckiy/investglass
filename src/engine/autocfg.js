@@ -37,6 +37,8 @@ export function validateCfg(cfg) {
 export const toEngineCfg = (cfg, cls, feeRate) => ({
   riskPct: cfg[cls].risk, minNotional: cfg[cls].min, maxNotional: cfg[cls].max, maxOpen: cfg[cls].maxOpen, feeRate, lev: cls === 'crypto' ? Math.max(1, cfg[cls].lev || 1) : 1,
   allowLong: cfg.allowLong, allowShort: cfg.allowShort, strongOnly: cfg.strongOnly, minStrength: cfg.minStrength,
+  // Не больше двух одновременных позиций в одну сторону на одном горизонте по крипте: связанные альты ходят вместе и закрываются по стопу одной свечой. У Мосбиржи 0 (без этого лимита).
+  maxSameDir: cls === 'crypto' ? 2 : 0,
 });
 
 // Выделенная сумма: первый раз создаёт счёт, потом меняет бюджет и свободные деньги на разницу. Уменьшить ниже уже вложенного нельзя.
