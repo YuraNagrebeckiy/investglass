@@ -9,7 +9,7 @@ const SILENT = new Set(['no_signal', 'duplicate', 'already_open']);
 const REPEAT_MS = 24 * 3600e3;
 
 // ctx: { now, accounts: { crypto: { store, enabled, cfg, reserve?, cancel?, sync? }, moex: {...} }, candidates: [{ market, id, name, hz }], analyze(c), priceOf(c, analysis), loadTrack(position, cls), classOf(market), lotOf(candidate), memo, maxCandidates, maxNew }
-// cfg: { lev (плечо, только крипта), riskPct, minNotional, maxNotional, maxOpen, feeRate, allowLong, allowShort, strongOnly, minStrength, maxChaseAtr, maxAgeMs, sizing }
+// cfg: { lev (плечо, только крипта), riskPct, minNotional, maxNotional, maxOpen, maxSameDir (лимит одинаковых позиций, 0: без лимита), feeRate, allowLong, allowShort, strongOnly, minStrength, maxChaseAtr, maxAgeMs, sizing }
 // cfg.sizing = 'slots': сумма сделки считается как доля свободных денег на число свободных мест, объём кратен лоту (ctx.lotOf), вход по минимуму не пропускается.
 export async function runCycle(ctx) {
   const now = Number.isFinite(ctx.now) ? ctx.now : Date.now(), memo = ctx.memo || new Map(), out = { checked: 0, opened: [], skipped: [], events: [], errors: [], noFunds: [] };
@@ -69,7 +69,7 @@ export async function runCycle(ctx) {
       const g = entryGate(an, price, { ...cfg, now });
       if (!g.ok) { progress(`${c.name || c.id}: вход отклонён — ${g.text || g.reason}.`); await logSkip(a, c, g.reason, g.text); continue; }
       const { decision, candles } = buildDecision(an, { name: c.name, price, nowSec: Math.floor(now / 1000), fee: cfg.feeRate });
-      const r = openWithLimits(acct, open, decision, candles, { riskPct: cfg.riskPct, allowShort: cfg.allowShort !== false, minNotional: cfg.minNotional, maxNotional: cfg.maxNotional, sizing: cfg.sizing, maxOpen: cfg.maxOpen, lot: ctx.lotOf ? ctx.lotOf(c) : 0, lev: cfg.lev, fundingRate8h: cfg.fundingRate8h });
+      const r = openWithLimits(acct, open, decision, candles, { riskPct: cfg.riskPct, allowShort: cfg.allowShort !== false, minNotional: cfg.minNotional, maxNotional: cfg.maxNotional, sizing: cfg.sizing, maxOpen: cfg.maxOpen, maxSameDir: cfg.maxSameDir, lot: ctx.lotOf ? ctx.lotOf(c) : 0, lev: cfg.lev, fundingRate8h: cfg.fundingRate8h });
       if (!r.ok) { await logSkip(a, c, r.reason, r.text); continue; }
       if (a.reserve) {
         const f = await a.reserve(r.position);

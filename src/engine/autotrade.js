@@ -30,6 +30,12 @@ export function openWithLimits(acct, positions, decision, candles, opts = {}) {
   if (max < min) return refuse('bad_limits', 'Максимальная сумма входа меньше минимальной');
   const feeRate = fin(decision.feeRate) ? decision.feeRate : 0.001;
   const openList = positions.filter((p) => p.status !== 'closed');
+  // Лимит одинаковых позиций: не больше maxSameDir открытых в ту же сторону на том же рынке и горизонте (0 или не задан: лимита нет).
+  const cap = fin(+opts.maxSameDir) && +opts.maxSameDir > 0 ? Math.floor(+opts.maxSameDir) : 0;
+  if (cap > 0) {
+    const same = openList.filter((p) => p.market === decision.market && p.dir === decision.dir && p.hz === decision.hz).length;
+    if (same >= cap) return refuse('same_dir', `Уже открыто ${same} позиций ${decision.dir === 'long' ? 'Long' : 'Short'} (${decision.hz}), лимит ${cap}: связанные активы ходят в одну сторону`);
+  }
   const eq = equity(acct, openList);
   if (opts.sizing === 'slots') return bySlots(acct, positions, decision, candles, opts, min, max, eq, openList);
   if (min > 0 && acct.cash < min * (1 + feeRate)) return refuse('cash_below_min', 'Свободных денег меньше минимальной суммы входа');
