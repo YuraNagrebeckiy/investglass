@@ -7,6 +7,8 @@ import { entryGate } from './entrygate.js';
 import { buildResult, buildRejected, isDirectional } from './corebuild.js';
 
 const fin = Number.isFinite;
+// Последний просмотр по горизонтам: недопущенные активы с причинами. Их читают уровни WATCH и POTENTIAL в Telegram (tiersrun.js): наблюдать можно и то, что пока не допущено к входу.
+export const lastRejected = {};
 // Сканер не применяет настройки автоторговли (направления, «только сильные», порог силы): список показывает всё, что допускают правила анализа.
 export const SCAN_GATE = { allowLong: true, allowShort: true, strongOnly: false, minStrength: 0 };
 
@@ -45,5 +47,6 @@ export async function runCoreScan(assets, hz, { load, concurrency = 6, onProgres
   await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
   results.sort((x, y) => y.score100 - x.score100);
   rejected.sort((x, y) => (y.strength || 0) - (x.strength || 0));
+  if (!isCancelled()) lastRejected[hz] = { at: now, list: rejected.map((r) => ({ ...r })) };
   return { results, rejected, stats: { ...stats, cancelled: isCancelled() } };
 }

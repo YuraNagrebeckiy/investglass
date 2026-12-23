@@ -1,7 +1,10 @@
-// Отбор лучших идей для Telegram: чистые функции без сети и браузера. Идея берётся из результата «Общего анализа» (scan.js) без отдельного пересчёта.
-// Показываются не вероятность, а оценка качества 0–100 (внутренний балл) и история этого же актива на таких сигналах (backtest.js, малая выборка).
-export const IDEA_DEFAULTS = { on: false, topOnly: false, minScore: 60, max: 3, cooldownH: 6, hz: { short: false, mid: true, long: true } };
+// Отбор лучших идей для Telegram: чистые функции без сети и браузера. Идея берётся из результата «Общего анализа» (corescan.js) без отдельного пересчёта.
+// Показываются не вероятность, а оценка 0–100 по правилам входа (score100.js) и история этого же актива на таких сигналах (backtest.js, малая выборка). Результаты прежнего сканера без score100 считаются по старой формуле.
+import { NAMES as SC_NAMES, MAX as SC_MAX } from './score100.js';
+
+export const IDEA_DEFAULTS = { on: false, topOnly: false, minScore: 75, max: 3, cooldownH: 6, hz: { short: false, mid: true, long: true } };
 export const TOP_MULT = 1.5;
+export const TOP_SCORE = 90;
 export const HZ_NAME = { short: 'краткосрок', mid: 'среднесрок', long: 'долгосрок' };
 export const MARKET_NAME = { crypto: 'Крипта', stock: 'Акция', fund: 'Фонд', metal: 'Металл', fx: 'Валюта' };
 const fin = Number.isFinite, clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -16,8 +19,14 @@ export function histSummary(bt) {
   return { n: bt.n, wins: bt.wins, winRate: bt.winRate, avgR: bt.avgR, small: bt.n < 10 };
 }
 
-// Оценка качества 0–100 из шести блоков. news: confirm | against | neutral | none (нет новостей это не подтверждение).
+// Оценка 0–100. Результат нового сканера (r.score100) уже включает ADX, объём, структуру, уровни, прибыль к риску и точку входа; новости добавляют пять баллов, если подтверждают (против: идея не отбирается).
+// Результат прежнего сканера считается по старой формуле из шести блоков. news: confirm | against | neutral | none (нет новостей это не подтверждение).
 export function score(r, hist, news) {
+  if (fin(r.score100)) {
+    const total = clamp(Math.round(r.score100 + (news === 'confirm' ? 5 : 0)), 0, 100), v2 = { ...(r.scoreParts || {}) };
+    v2.news = news === 'confirm' ? 10 : 5;
+    return { total, parts: null, v2, penalties: r.scorePenalties || [] };
+  }
   const s = r.structure, parts = {
     agree: clamp(r.consensus, 0, 1) * 30,
     rr: clamp(r.rr / 4, 0, 1) * 20,
@@ -30,9 +39,10 @@ export function score(r, hist, news) {
   return { total, parts };
 }
 
-// Уровень идеи: null (новости против), good или top (жёсткие критерии).
+// Уровень идеи: null (новости против), good или top. Для нового сканера top это оценка не ниже 90 («очень хороший»), для прежнего жёсткие критерии.
 export function tier(r, hist, news) {
   if (news === 'against') return null;
+  if (fin(r.score100)) return r.score100 + (news === 'confirm' ? 5 : 0) >= TOP_SCORE ? 'top' : 'good';
   const top = r.consensus >= 0.8 && fin(r.volRatio) && r.volRatio >= 1 && r.rr >= 2 && !!r.structure && r.structure.quality === 'pullback'
     && !!hist && hist.n >= 10 && hist.winRate >= 0.55 && hist.avgR > 0;
   return top ? 'top' : 'good';
@@ -48,7 +58,7 @@ export function pick(items, cfg = IDEA_DEFAULTS) {
     if (!t || (cfg.topOnly && t !== 'top')) continue;
     const sc = score(r, hist, news);
     if (sc.total < cfg.minScore) continue;
-    out.push({ key: keyOf(r, hz), r, hz, hist, news, tier: t, score: sc.total, parts: sc.parts, rating: Math.round(ratingOf(sc.total, t) * 10) / 10 });
+    out.push({ key: keyOf(r, hz), r, hz, hist, news, tier: t, score: sc.total, parts: sc.parts, v2: sc.v2 || null, penalties: sc.penalties || [], rating: Math.round(ratingOf(sc.total, t) * 10) / 10 });
   }
   return out.sort((a, b) => b.rating - a.rating).slice(0, cfg.max > 0 ? cfg.max : 3);
 }
@@ -84,9 +94,12 @@ export function card(idea, extra = {}) {
   const s = r.structure, last = s && s.last ? `${s.last.type === 'CHOCH' ? 'CHoCH' : 'BOS'} ${s.last.dir === 1 ? 'вверх' : 'вниз'}` : null;
   const news = extra.news || [], late = r.atr > 0 ? (r.dir === 'long' ? r.price + 0.5 * r.atr : r.price - 0.5 * r.atr) : null;
   const money = calc(r).map((x) => `${nf(x.amount, 0)} ${cur}: прибыль ${sgn(x.profit)} (${sgn(x.profitPct)} %), убыток −${nf(x.loss, 2)} (−${nf(x.lossPct, 2)} %)`);
+  const blocks = parts
+    ? `Вклад блоков (из 100): согласие ${nf(parts.agree, 0)}/30, прибыль к риску ${nf(parts.rr, 0)}/20, объём ${nf(parts.volume, 0)}/10, структура ${nf(parts.structure, 0)}/15, история ${nf(parts.history, 0)}/15, новости ${nf(parts.news, 0)}/10.`
+    : `Оценка по правилам входа (из 100): ${Object.entries(idea.v2 || {}).map(([k, v]) => `${SC_NAMES[k] || k} ${nf(v, 1)}/${SC_MAX[k] || '—'}`).join(', ')}${(idea.penalties || []).length ? '; минусы: ' + idea.penalties.map((p) => `${p.text} ${p.points}`).join(', ') : ''}.`;
   const text = [
     head, `Обновлено ${when}`, '',
-    `Вклад блоков (из 100): согласие ${nf(parts.agree, 0)}/30, прибыль к риску ${nf(parts.rr, 0)}/20, объём ${nf(parts.volume, 0)}/10, структура ${nf(parts.structure, 0)}/15, история ${nf(parts.history, 0)}/15, новости ${nf(parts.news, 0)}/10.`, '',
+    blocks, '',
     'Индикаторы:', ...rows, `Объём: ${fin(r.volRatio) ? nf(r.volRatio, 2) + '× от среднего' : 'в данных нет'}. ATR ${nf(r.atrPct, 2)} % за свечу ${r.mainTf}.`,
     s && s.ok !== null && s.ok !== undefined ? `Структура: ${last ? 'последний пробой ' + last : 'пробоев нет'}${s.support != null ? `; опорный свинг ${px(s.support)}` : ''}; ${s.quality === 'pullback' ? 'вход на откате у свежей зоны' : 'вход по тренду'}.` : 'Структура: не проверялась.',
     histLine, '',

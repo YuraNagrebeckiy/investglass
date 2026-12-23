@@ -1,8 +1,10 @@
 // Сообщения Telegram для трёх уровней отбора: короткая подпись к графику с главным (вход, стоп, цель, сумма, комиссия, прибыль и убыток, срок) и второй текст с индикаторами и новостями.
 // Чистые функции без сети. Цена показывается только с временем котировки; вероятность не называется; отсутствие новостей не считается подтверждением.
+// Оценка 0–100 и причины отказа берутся из tierscale.js (res.score100, res.refuse); для результатов без шкалы остаётся прежняя строка с техническим баллом.
 import { TIER_STATUS, NO_PROB, classify } from './tiers.js';
 import { px, nf, HZ_NAME, MARKET_NAME } from './ideas.js';
 import { feeFor, midAmount, position, timeRange } from './tgcalc.js';
+import { NAMES as SCORE_NAMES, MAX as SCORE_MAX } from './score100.js';
 
 const MSK = 'Europe/Moscow', CAP = 1000, LIMIT = 3900;
 export const fmtT = (ms) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toLocaleString('ru-RU', { timeZone: MSK, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(',', '') + ' МСК' : '—');
@@ -24,6 +26,8 @@ export const REASON_RU = {
   no_price: 'нет текущей цены', no_atr: 'ATR недоступен', long_disabled: 'Long выключен в настройках автоторговли', short_disabled: 'Short выключен в настройках автоторговли',
   bad_quality: 'данных недостаточно для проверки', no_data: 'техническая ошибка: свечи не загрузились', no_plan: 'не рассчитан план сделки (стоп и тейк)', no_signal: 'ядро автоторговли не подтвердило сигнал',
   stopped: 'торговля остановлена: автоторговля выключена', class_off: 'автоторговля по этому рынку не включена в настройках',
+  adx_flat: 'ADX ниже 20: выраженного тренда нет', adx_against: 'ADX 25 и выше против направления сделки', news_against: 'новости против направления сделки', low_score: 'оценка ниже порога 75',
+  structure: 'структура рынка не подтверждает вход', level: 'встречный уровень ближе 1,5 ATR', confirm_red: 'красный индикатор на подтверждающем таймфрейме', volume: 'объём ниже 0,5 от среднего', rr: 'прибыль к риску после комиссий ниже минимума',
 };
 export const reasonText = (code, text) => REASON_RU[code] || text || code;
 
@@ -71,24 +75,30 @@ function line(x) { return `• «${cut(x.t, 140)}» — ${x.host}, ${x.d ? fmtT(
 const tfLine = (meta) => (meta.roles ? `${meta.roles.primary} основной, ${meta.roles.confirm} подтверждение, ${meta.roles.entry} вход` : '—');
 const cnt = (res) => `${res.counts.confirm} за · ${res.counts.neutral} нейтрально · ${res.counts.against} против${res.counts.na ? ` · ${res.counts.na} нет данных` : ''}`;
 const TRANSITION = { enter: 'Новый в списке', up: '⬆ Повышен', down: '⬇ Понижен', update: '🔄 Обновление' };
+const scoreParts = (res) => Object.entries(res.scoreParts || {}).map(([k, v]) => `${SCORE_NAMES[k] || k} ${nf(v, 1)}/${SCORE_MAX[k] || '—'}`).join(', ');
+const penaltyText = (res) => (res.scorePenalties || []).map((p) => `${p.text} ${p.points}`).join(', ');
 
 // Короткая подпись (до 1000 знаков): главное для решения.
 function captionOf(n, res, meta, now) {
   const name = meta.name || res.id, ex = meta.exchange || (res.market === 'crypto' ? 'OKX' : 'Мосбиржа');
+  const hasScore = res.score100 != null;
   const L = [`${HEAD[n.tier]}${n.kind !== 'enter' ? ` · ${TRANSITION[n.kind]}${n.from && n.kind !== 'update' ? `: ${TIERS_RU[n.from]} → ${TIERS_RU[n.tier]}` : ''}` : ''}`,
     `${titled(name, res.id)} · ${dirName(res.dir)} · ${HZ_NAME[res.hz] || res.hz}`, `${ex} · ${quoteLine(res, now)}`, '', ...calcLines(res, meta.calc), '',
-    `Индикаторы: ${cnt(res)} · балл ${res.techScore}/100 по ${res.coverage} % данных. ${NO_PROB}.`];
+    hasScore ? `Оценка ${res.score100} из 100 (${res.scoreLabel}) · индикаторы: ${cnt(res)}. Это внутренний балл, а не вероятность. ${NO_PROB}.` : `Индикаторы: ${cnt(res)} · балл ${res.techScore}/100 по ${res.coverage} % данных. ${NO_PROB}.`];
+  if (hasScore && res.scorePenalties && res.scorePenalties.length) L.push(`Минусы: ${penaltyText(res)}`);
   if (res.negatives && res.negatives.length) L.push(`Против: ${res.negatives.slice(0, 2).join('; ')}`);
   if (res.missing && res.missing.length) L.push(`${n.tier === 'WATCH' ? 'До POTENTIAL' : 'До TOP'}: ${res.missing.slice(0, 2).join('; ')}`);
   L.push(`Статус: ${TIER_STATUS[n.tier]}`);
   return cut(L.join('\n'), CAP);
 }
 function detailsOf(n, res, meta, now) {
+  const hasScore = res.score100 != null;
   const L = [`${titled(meta.name || res.id, res.id)} · ${MARKET_NAME[res.market] || res.market} · ${dirName(res.dir)} · ${HZ_NAME[res.hz] || res.hz}`, `Сформировано ${fmtT(n.at)}${n.reason ? ` · ${n.reason}` : ''}`, `Таймфреймы: ${tfLine(meta)}`, '', 'Индикаторы:',
-    ...res.table.map((r) => `${ICON[r.state]} ${r.name} (${r.weight} %) — ${r.reason}`), ''];
+    ...res.table.map((r) => `${ICON[r.state]} ${r.name}${hasScore ? '' : ` (${r.weight} %)`} — ${r.reason}`), ''];
+  if (hasScore && res.scoreParts) L.push(`Оценка ${res.score100} из 100 (${res.scoreLabel}): ${scoreParts(res)}${penaltyText(res) ? '; минусы: ' + penaltyText(res) : ''}.`, '');
   if (n.tier === 'WATCH') L.push(`Причина попадания: ${res.why}`);
   if (n.tier === 'POTENTIAL') L.push('Положительные факторы:', ...(res.positives.length ? res.positives.map((m) => `+ ${m}`) : ['нет']), 'Отрицательные факторы:', ...(res.negatives.length ? res.negatives.map((m) => `− ${m}`) : ['нет']));
-  if (n.tier === 'TOP') L.push(`Причина высшего уровня: выполнены все ${res.conditions.length} проверок (тренд, объём и структура подтверждают, вердикт ядра ${res.core.verdict}, правила входа автоторговли пройдены).`, 'Основные риски:', ...res.risks.map((m) => `• ${m}`));
+  if (n.tier === 'TOP') L.push(hasScore ? `Причина высшего уровня: вердикт ядра ${res.core.verdict}, отказов нет, оценка ${res.score100} не ниже 75, правила входа автоторговли пройдены.` : `Причина высшего уровня: выполнены все ${res.conditions.length} проверок (тренд, объём и структура подтверждают, вердикт ядра ${res.core.verdict}, правила входа автоторговли пройдены).`, 'Основные риски:', ...res.risks.map((m) => `• ${m}`));
   if (n.tier !== 'TOP' && res.missing.length) L.push('', 'Чего не хватает:', ...res.missing.map((m) => `• ${m}`));
   L.push('', ...newsLines(meta.news), '', 'Не гарантия прибыли. TOP SIGNAL не обходит ограничения автоторговли. Виртуальный расчёт; размер позиции в итоге определяет автоторговля.');
   return cut(L.join('\n'), LIMIT);

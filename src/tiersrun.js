@@ -1,5 +1,6 @@
 // Три уровня отбора в Telegram (этап 3): цикл просмотра, автомат уровней и сообщения. Работает, пока страница открыта; по умолчанию выключен.
-// Кандидаты те же, что у автоторговли (результаты «Общего анализа»), расчёт идёт через assess() (analyzer.js + entryGate с настройками автоторговли), поэтому уровни и решения совпадают с торговым ядром.
+// Кандидаты: допущенные активы «Общего анализа» (они же у автоторговли) и недопущенные с устранимой причиной (engine/corescan.js, lastRejected): их можно наблюдать на уровнях WATCH и POTENTIAL.
+// Расчёт идёт через assess() (analyzer.js + entryGate с настройками автоторговли + шкала 0–100 tierscale.js), поэтому уровни и решения совпадают с торговым ядром.
 // Токен и чат берутся из блока «Telegram». Состояние уровней и история хранятся на устройстве (tiers_state). Неотправленные сообщения ставятся в очередь и повторяются.
 import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
@@ -8,6 +9,8 @@ import { cachedFor } from './overview.js';
 import { HZS } from './engine/watch.js';
 import { horizonSpec } from './engine/horizons.js';
 import { assess } from './engine/assess.js';
+import { lastRejected } from './engine/corescan.js';
+import { WATCHABLE } from './engine/tierscale.js';
 import { loadCfg, toEngineCfg } from './engine/autocfg.js';
 import { observe, load, save, keyOf, summary, recent, emptyState } from './engine/tierstate.js';
 import { format, notBought, examples, buildCalc } from './engine/tgtiers.js';
@@ -76,14 +79,17 @@ function exchangeOf(market) {
   if (market !== 'crypto') return 'Мосбиржа';
   return okx.state.binance ? 'Binance (OKX недоступен)' : okx.state.alt ? okx.state.alt + ' (OKX недоступен)' : 'OKX';
 }
-function collect() {
-  const seen = new Set(), list = [];
+// Сначала допущенные активы «Общего анализа», затем (если включены WATCH или POTENTIAL) недопущенные с устранимой причиной по убыванию силы сигнала ядра.
+function collect(o) {
+  const seen = new Set(), list = [], extra = [], wantLow = !!(o.tiers.WATCH || o.tiers.POTENTIAL);
   for (const hz of HZS) {
     const c = cachedFor(hz);
-    if (!c) continue;
-    for (const r of c.results) { const k = keyOf(r.market, r.id, hz); if (!seen.has(k)) { seen.add(k); list.push({ market: r.market, id: r.id, name: r.name, hz }); } }
+    if (c) for (const r of c.results) { const k = keyOf(r.market, r.id, hz); if (!seen.has(k)) { seen.add(k); list.push({ market: r.market, id: r.id, name: r.name, hz }); } }
+    const rj = lastRejected[hz];
+    if (wantLow && rj && Array.isArray(rj.list)) for (const r of rj.list) { if (!WATCHABLE.has(r.reason)) continue; const k = keyOf(r.market, r.id, hz); if (!seen.has(k)) { seen.add(k); extra.push({ market: r.market, id: r.id, name: r.name, hz, strength: r.strength || 0 }); } }
   }
-  return list;
+  extra.sort((a, b) => b.strength - a.strength);
+  return [...list, ...extra];
 }
 const clean = (arr) => (arr || []).map((c) => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c })).filter((c) => [c.o, c.h, c.l, c.c].every(Number.isFinite));
 const fmtX = (tf) => (c) => {
@@ -204,7 +210,7 @@ async function cycle(manual) {
   busy = true; draw();
   try {
     const now = Date.now(), f = await getFees(), acfg = loadCfg(localStorage);
-    const all = collect().filter((c) => o.hz[c.hz]), cands = all.slice(0, 40), failed = new Set(all.slice(40).map((c) => keyOf(c.market, c.id, c.hz)));
+    const all = collect(o).filter((c) => o.hz[c.hz]), cands = all.slice(0, 40), failed = new Set(all.slice(40).map((c) => keyOf(c.market, c.id, c.hz)));
     if (!all.length) { say(false, 'Нет результатов «Общего анализа»: запустите просмотр по выбранным горизонтам.'); return; }
     await flushQueue();
     const feed = await getFeed(), links = await getLinks(), results = [], resBy = {};
@@ -250,15 +256,16 @@ async function sendExamples() {
   busy = false; draw();
 }
 
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = (s) => String(s ?? '').replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const KIND = { enter: 'вход в список', up: 'повышен', down: 'понижен', update: 'обновление', cancel: 'сигнал отменён', dropped: 'исключён', expired: 'нет данных сутки' };
 function draw() {
   const box = $('tgtBox');
   if (!box) return;
   const o = cfg(), last = rd('tgt_last'), st = load(localStorage), s = summary(st).counts, hist = recent(st, 8), q = (rd('tgt_queue') || []).length;
   box.innerHTML = `<details><summary><b>Три уровня отбора в Telegram</b> <span class="hint">${o.on ? 'включены' : 'выключены'}: WATCH ${s.WATCH}, POTENTIAL ${s.POTENTIAL}, TOP ${s.TOP}</span></summary>
-  <p class="hint">Раз в ${o.everyMin} минут активы из результатов «Общего анализа» проходят то же ядро, что и автоторговля, и распределяются по уровням WATCH, POTENTIAL, TOP SIGNAL. Сообщение уходит при входе в уровень, повышении, понижении, отмене или заметном изменении, а не каждый проход. Работает, пока страница открыта; сделки не открывает. Токен и чат берутся из блока «Telegram».</p>
-  <div class="row"><label><input type="checkbox" id="tgtOn"${o.on ? ' checked' : ''}> Присылать</label>${['WATCH', 'POTENTIAL', 'TOP'].map((k) => `<label><input type="checkbox" data-t="${k}"${o.tiers[k] ? ' checked' : ''}> ${k}</label>`).join('')}${HZS.map((k) => `<label><input type="checkbox" data-h="${k}"${o.hz[k] ? ' checked' : ''}> ${HZ_NAME[k]}</label>`).join('')}</div>
+  <p class="hint">Раз в ${o.everyMin} минут активы проходят то же ядро и те же правила входа, что у автоторговли и «Общего анализа», и получают оценку 0–100. <b>TOP SIGNAL</b>: отказов нет, оценка 75 и выше, вход допущен. <b>POTENTIAL</b>: направление подтверждено, отказов нет, оценка 60–74. <b>WATCH</b>: сигнал ядра есть, но входу мешает устранимая причина (например, ADX ниже 20, ближний встречный уровень, слабый объём, цена ушла) или оценка ниже 60. Сообщение уходит при входе в уровень, повышении, понижении, отмене или заметном изменении, а не каждый проход; в нём оценка, причины и что не хватает до следующего уровня. Работает, пока страница открыта; сделки не открывает. Токен и чат берутся из блока «Telegram».</p>
+  <div class="row"><label><input type="checkbox" id="tgtOn"${o.on ? ' checked' : ''}> Присылать</label>${['WATCH', 'POTENTIAL', 'TOP'].map((k) => `<label><input type="checkbox" data-t="${k}"${o.tiers[k] ? ' checked' : ''}> Присылать ${k}</label>`).join('')}</div>
+  <div class="row"><span class="hint" style="margin:0">Горизонты:</span>${HZS.map((k) => `<label><input type="checkbox" data-h="${k}"${o.hz[k] ? ' checked' : ''}> ${HZ_NAME[k]}</label>`).join('')}</div>
   <div class="row"><label>Сообщений за проход, не больше <input type="number" id="tgtMax" min="1" max="30" value="${o.maxMsgs}" style="width:64px"></label><label>Период, мин <input type="number" id="tgtEvery" min="5" max="120" value="${o.everyMin}" style="width:64px"></label></div>
   <div class="row"><button class="btn sm" id="tgtSave">Сохранить</button><button class="btn sm ghost" id="tgtNow"${busy ? ' disabled' : ''}>Проверить сейчас</button><button class="btn sm ghost" id="tgtEx"${busy ? ' disabled' : ''}>Отправить тестовые примеры</button><button class="btn sm ghost" id="tgtRst">Сбросить историю уровней</button></div>
   ${busy ? '<p class="hint">Идёт проверка…</p>' : last ? `<p class="hint" style="color:var(${last.ok ? '--ok' : '--bad'})">${esc(last.text)}</p>` : ''}${q ? `<p class="hint">В очереди на повторную отправку: ${q}.</p>` : ''}
