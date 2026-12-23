@@ -1,9 +1,10 @@
 // График идеи: свечи, скользящие средние, уровни поддержки и сопротивления, вход, стоп, тейк, зоны прибыли и риска и предполагаемое движение цены.
 // Рисуется как SVG, листается и масштабируется снаружи через параметры show и offset. Предполагаемое движение это сценарий идеи, а не прогноз.
 // Слои включаются галочками (engine/layers.js): вход, стоп, тейк, уровни, EMA и структура рынка (свинги, BOS и CHoCH, order block, fair value gap).
-import { ema } from './svgchart.js';
+import { ema, EMA_COLORS } from './svgchart.js';
 import { getLayers, layersFor, COLORS } from './layers.js';
-const UP = '#2ea043', DN = '#f85149', BLUE = '#4c8dff', ORANGE = '#f0a030', GREY = '#8b949e';
+const UP = '#2ea043', DN = '#f85149', GREY = '#8b949e';
+let clipSeq = 0;
 const lab = (x) => { const a = Math.abs(x); return a >= 1000 ? x.toFixed(0) : a >= 100 ? x.toFixed(1) : a >= 1 ? x.toFixed(2) : x.toPrecision(3); };
 const r1 = (x) => Number(x.toFixed(1));
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -12,6 +13,7 @@ const LV_LAYER = { 'Вход': 'entry', 'Стоп': 'stop', 'Тейк': 'tp' };
 // o: { candles, dir: 'long'|'short', entry, stop, tp, sr: { supports: [{p}], resistances: [{p}] }, show, offset, future, ema: [12, 26], w, h, xlabel, title, layers, struct, reco: { stop, tp } }
 // reco: рекомендованные приложением стоп и тейк, если вы поставили свои: рекомендация рисуется бледной линией, ваши уровни остаются основными.
 // layers: какие слои рисовать (по умолчанию сохранённый выбор), struct: готовые структурные слои (по умолчанию считаются по свечам).
+// EMA: до четырёх линий разных цветов (EMA_COLORS), обрезаются по области графика, периоды подписаны справа вверху.
 export function ideaChart(o) {
   const all = o.candles || [];
   if (all.length < 2) return '';
@@ -34,6 +36,7 @@ export function ideaChart(o) {
   }
   const m = span * 0.06; lo -= m; hi += m;
   const Y = (v) => padT + ((hi - v) / (hi - lo)) * plotH, bw = Math.max(1.5, Math.min(12, step * 0.6)), xr = W - padR, out = [];
+  const cid = 'ic' + (++clipSeq);
   [0.2, 0.4, 0.6, 0.8].forEach((f) => { const v = lo + (hi - lo) * f; out.push(`<line x1="${padL}" x2="${xr}" y1="${r1(Y(v))}" y2="${r1(Y(v))}" stroke="currentColor" opacity=".1"/>`); });
   const lx = X(n - 1);
   if (atEnd && Number.isFinite(o.entry) && Number.isFinite(o.tp) && Number.isFinite(o.stop)) {
@@ -59,10 +62,11 @@ export function ideaChart(o) {
     const up = c.c >= c.o, k = up ? UP : DN, top = Math.min(Y(c.o), Y(c.c)), bh = Math.max(1, Math.abs(Y(c.o) - Y(c.c)));
     out.push(`<line x1="${r1(X(i))}" x2="${r1(X(i))}" y1="${r1(Y(c.h))}" y2="${r1(Y(c.l))}" stroke="${k}" stroke-width="1.2"/><rect x="${r1(X(i) - bw / 2)}" y="${r1(top)}" width="${r1(bw)}" height="${r1(bh)}" fill="${k}"/>`);
   });
-  const closes = all.map((c) => c.c);
-  (L.ema ? o.ema || [] : []).forEach((p, k) => {
+  const closes = all.map((c) => c.c), emas = L.ema ? o.ema || [] : [], emaCol = (k) => EMA_COLORS[k % EMA_COLORS.length];
+  if (emas.length) out.push(`<defs><clipPath id="${cid}"><rect x="${padL}" y="${padT}" width="${r1(xr - padL)}" height="${r1(plotH)}"/></clipPath></defs>`);
+  emas.forEach((p, k) => {
     const v = ema(closes, p).slice(s0, end), pts = v.map((y, i) => (y === null ? null : `${r1(X(i))},${r1(Y(y))}`)).filter(Boolean);
-    if (pts.length > 1) out.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${k ? ORANGE : BLUE}" stroke-width="1.3"/>`);
+    if (pts.length > 1) out.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${emaCol(k)}" stroke-width="1.3" clip-path="url(#${cid})"/>`);
   });
   if (S && L.bos) {
     S.events.filter((e) => e.i >= s0 && e.i < end).slice(-8).forEach((e) => {
@@ -104,8 +108,8 @@ export function ideaChart(o) {
   labels.forEach((l) => out.push(`<text x="${xr + 4}" y="${r1(l.y + 3)}" font-size="10"${l.bold ? ' font-weight="600"' : ''} fill="${l.color}">${esc(l.text)}</text>`));
   if (o.xlabel) [0, Math.floor((n - 1) / 2), n - 1].forEach((i, k) => out.push(`<text x="${r1(X(i))}" y="${H - 5}" font-size="10" text-anchor="${k === 0 ? 'start' : k === 2 ? 'end' : 'middle'}" fill="currentColor" opacity=".6">${esc(o.xlabel(cs[i]))}</text>`));
   out.push(`<text x="${padL + 4}" y="16" font-size="12" font-weight="700" fill="${col}">${long ? '▲ LONG: ждём роста' : '▼ SHORT: ждём снижения'}</text>`);
+  if (emas.length) out.push(`<text x="${W - 4}" y="16" font-size="10" font-weight="600" text-anchor="end">${emas.map((p, k) => `<tspan fill="${emaCol(k)}"${k ? ' dx="7"' : ''}>EMA ${p}</tspan>`).join('')}</text>`);
   const title = esc(o.title || 'График идеи');
   const geo = `data-lo="${lo}" data-hi="${hi}" data-padt="${padT}" data-ploth="${plotH}" data-w="${W}" data-h="${H}" data-xr="${xr}" data-entry="${o.entry}" data-stop="${o.stop}" data-tp="${o.tp}" data-dir="${long ? 'long' : 'short'}"`;
   return `<svg viewBox="0 0 ${W} ${H}" ${geo} width="100%" style="display:block;max-width:${W}px;touch-action:pan-y;user-select:none" role="img" aria-label="${title}" xmlns="http://www.w3.org/2000/svg"><title>${title}</title>${out.join('')}</svg>`;
 }
-

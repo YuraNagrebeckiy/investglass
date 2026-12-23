@@ -1,6 +1,9 @@
 // Рисование свечных графиков в виде SVG без библиотек: цена со свечами, скользящие средние, уровни сделки, подсветка свечных фигур,
 // панели RSI и MACD, а также учебные примеры свечных фигур. Чистые функции: на входе массивы свечей, на выходе строка SVG.
 const UP = '#2ea043', DN = '#f85149', BLUE = '#4c8dff', ORANGE = '#f0a030', GOLD = '#f2c94c';
+// Цвета скользящих средних по порядку периодов: первые два прежние (синий, оранжевый), третий и четвёртый добавлены для горизонтов с EMA 50 и 200.
+export const EMA_COLORS = [BLUE, ORANGE, '#b36bff', '#2dc7c0'];
+let clipSeq = 0;
 
 export function ema(values, n) {
   const k = 2 / (n + 1), out = new Array(values.length).fill(null);
@@ -34,13 +37,14 @@ const n2 = (x) => Number(x.toFixed(1));
 
 // o: { candles, show (сколько последних свечей рисовать), w, h, ema: [12, 26], levels: [{ v, label, color }], marks: [{ i0, i1, label }] (индексы в candles),
 //      rsi, macd (панели), xlabel (c) => строка, mini (без подписей), title }
+// Линии EMA обрезаются по области цены, подпись периодов рисуется в левом верхнем углу (в mini без подписи).
 export function candleChart(o) {
   const all = o.candles || [];
   if (all.length < 2) return '';
   const show = Math.min(o.show || all.length, all.length), s0 = all.length - show, cs = all.slice(s0), n = cs.length;
   const mini = !!o.mini, W = o.w || 640, padL = 6, padR = mini ? 6 : 58, padT = mini ? 6 : 10, Hp = o.h || 220, paneH = 64, gap = 12;
   const closes = all.map((c) => c.c);
-  const lines = (o.ema || []).map((p, k) => ({ p, v: ema(closes, p).slice(s0), color: k ? ORANGE : BLUE }));
+  const lines = (o.ema || []).map((p, k) => ({ p, v: ema(closes, p).slice(s0), color: EMA_COLORS[k % EMA_COLORS.length] }));
   const levels = (o.levels || []).filter((l) => Number.isFinite(l.v));
   let lo = Math.min(...cs.map((c) => c.l)), hi = Math.max(...cs.map((c) => c.h));
   levels.forEach((l) => { lo = Math.min(lo, l.v); hi = Math.max(hi, l.v); });
@@ -49,7 +53,8 @@ export function candleChart(o) {
   const panes = [o.rsi && !mini ? 'rsi' : null, o.macd && !mini ? 'macd' : null].filter(Boolean);
   const axisH = mini ? 4 : 18, H = padT + Hp + axisH + panes.length * (paneH + gap);
   const step = (W - padL - padR) / n, X = (i) => padL + (i + 0.5) * step, Y = (v) => padT + ((hi - v) / (hi - lo)) * Hp, bw = Math.max(1.5, Math.min(14, step * 0.62));
-  const out = [];
+  const out = [], cid = 'cc' + (++clipSeq);
+  if (lines.length) out.push(`<defs><clipPath id="${cid}"><rect x="${padL}" y="${padT}" width="${n2(W - padL - padR)}" height="${Hp}"/></clipPath></defs>`);
   const grid = mini ? [] : [0.2, 0.4, 0.6, 0.8].map((f) => lo + (hi - lo) * f);
   grid.forEach((v) => out.push(`<line x1="${padL}" x2="${W - padR}" y1="${n2(Y(v))}" y2="${n2(Y(v))}" stroke="currentColor" opacity=".12"/><text x="${W - padR + 4}" y="${n2(Y(v)) + 3}" font-size="10" fill="currentColor" opacity=".6">${lab(v)}</text>`));
   (o.marks || []).forEach((mk, idx) => {
@@ -64,8 +69,9 @@ export function candleChart(o) {
   });
   lines.forEach((ln) => {
     const pts = ln.v.map((v, i) => (v === null ? null : `${n2(X(i))},${n2(Y(v))}`)).filter(Boolean);
-    if (pts.length > 1) out.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${ln.color}" stroke-width="1.4"/>`);
+    if (pts.length > 1) out.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${ln.color}" stroke-width="1.4" clip-path="url(#${cid})"/>`);
   });
+  if (!mini && lines.length) out.push(`<text x="${padL + 4}" y="${padT + 11}" font-size="10" font-weight="600">${lines.map((ln, k) => `<tspan fill="${ln.color}"${k ? ' dx="8"' : ''}>EMA ${ln.p}</tspan>`).join('')}</text>`);
   levels.forEach((l) => {
     out.push(`<line x1="${padL}" x2="${W - padR}" y1="${n2(Y(l.v))}" y2="${n2(Y(l.v))}" stroke="${l.color}" stroke-width="1.2" stroke-dasharray="5 4"/>`);
     if (!mini) out.push(`<text x="${W - padR + 4}" y="${n2(Y(l.v)) + 3}" font-size="10" font-weight="600" fill="${l.color}">${l.label} ${lab(l.v)}</text>`);
