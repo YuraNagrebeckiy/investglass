@@ -1,14 +1,16 @@
 // Кнопка «Общий анализ» в шапке после «Анализ»: один нажатием просматривает все доступные активы (акции и фонды Мосбиржи, металлы, валюты, крипту OKX)
-// сразу на трёх горизонтах (краткосрок, среднесрок, долгосрок) и показывает только те, где сигналы совпали, структура рынка подтверждает направление и прибыль к риску после комиссий достаточна.
+// сразу на трёх горизонтах (краткосрок, среднесрок, долгосрок) и показывает те, где сигнал ядра допущен к входу по единым правилам (engine/corescan.js): три индикатора на основном таймфрейме, подтверждение старшего таймфрейма,
+// затем ADX, объём, структура рынка, уровни, прибыль к риску после комиссий и оценка 0–100 (score100.js). Недопущенные с причинами показываются отдельным списком.
 // Напротив каждого горизонта можно поставить галочку: тогда он пересматривается каждые 30 минут (autoscan.js), при новом совпадении звучит сигнал, а на кнопке появляется число актуальных сделок.
 import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
-import { HZ, runScan, lastRun } from './engine/scan.js';
+import { HZ, lastRun } from './engine/scan.js';
+import { runCoreScan } from './engine/corescan.js';
+import { horizonSpec } from './engine/horizons.js';
 import { gateResults } from './engine/gate.js';
 import { loadWatch, saveWatch, loadHits, countdownText, HZS } from './engine/watch.js';
 import { panelHtml } from './learn.js';
-import { CLASSES, loadOverrides, profileFor, isEnabled, setEnabled } from './engine/profile.js';
-import { mountProfilePanel } from './profilepanel.js';
+import { CLASSES, loadOverrides, isEnabled, setEnabled } from './engine/profile.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -18,7 +20,20 @@ const MARKET = { crypto: 'Крипта', stock: 'Акция', fund: 'Фонд', 
 const HZ_KEYS = HZS;
 const NO_MOEX = new Set(['5m', '15m', '30m', '4h']), NO_OKX = new Set(['10m']);
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
-const STALE = '<p id="ogStale" class="note">Настройки изменены. Нажмите «Просканировать заново», чтобы применить их к списку.</p>';
+const STALE = '<p id="ogStale" class="note">Набор анализируемых классов изменён. Нажмите «Просканировать заново», чтобы применить его к списку.</p>';
+// Что мешает входу: короткие названия причин отказа (коды из entrygate.js и score100.js).
+const WHY = {
+  adx_flat: 'ADX ниже 20: выраженного тренда нет', adx_against: 'ADX 25 и выше против сделки', entry_red: 'красный индикатор на уточняющем таймфрейме', news_against: 'новости против направления',
+  low_score: 'оценка ниже порога 75', structure: 'структура рынка не подтверждает', level: 'встречный уровень ближе 1,5 ATR', chased: 'цена ушла от сигнала дальше 0,5 ATR', confirm_red: 'красный индикатор на подтверждающем таймфрейме',
+  volume: 'объём ниже 0,5 от среднего', rr: 'прибыль к риску после комиссий ниже минимума', bad_quality: 'данных недостаточно', stale: 'расчёт устарел', pattern: 'на последней свече противоположная свечная фигура', no_data: 'нет данных',
+};
+const whyOf = (code) => WHY[code] || code;
+const RULES_HTML = `<details style="margin:6px 0"><summary><b>Как работает анализ и что значит оценка</b> <span class="hint">правила, баллы, причины отказов</span></summary>
+<p class="hint"><b>Три шага.</b> 1) Три индикатора: EMA, MACD и RSI на основном таймфрейме должны быть полностью зелёными, на подтверждающем старшем таймфрейме красных быть не должно. 2) Углублённая проверка: ADX, объём, структура рынка (BOS, CHoCH, order block), ближайший встречный уровень поддержки или сопротивления, стоп и тейк в ATR, прибыль к риску после комиссий. 3) Оценка 0–100: в список «допущены» попадают сигналы без отказов и с оценкой не ниже 75. Автоторговля и Telegram используют те же правила и те же таймфреймы.</p>
+<p class="hint"><b>Таймфреймы (основной, подтверждение, уточнение входа).</b> Краткосрок: 1h, 4h, 15m (Мосбиржа 10m). Среднесрок: 4h, 1d, 1h. Долгосрок: 1d, 1w, 1M. EMA: краткосрок 9, 21, 50, 200; среднесрок 20, 50, 200; долгосрок 20, 50, 100, 200. Стоп и тейк в ATR: 1,5 и 3, 2 и 4, 3 и 7,5. Минимальная прибыль к риску: 1,5, 1,5, 1,8. Эти значения едины для всех классов активов и не настраиваются, чтобы список, автоторговля и Telegram всегда совпадали.</p>
+<p class="hint"><b>Баллы (в сумме 100).</b> EMA 15, MACD 10, RSI 5, подтверждающий таймфрейм 5 (все три зелёные 5, есть жёлтые 2,5), структура 15 (вход у своей зоны) или 10 (по тренду), уровни 10 (встречного уровня нет или он дальше 2 ATR) или 5 (1,5–2 ATR), объём 10 (от 1× к среднему), 5 (0,8–1×), 0 и минус 3 (0,5–0,8×), ADX 8 (25 и выше по направлению) или 3 (20–25), прибыль к риску 8 (минимум + 0,5 и выше) или 4, новости 10 (подтверждают) или 5 (значимых нет), точка входа 4 (на уточняющем нет красных) или 2. Минус 2, если RSI перегрет на уточняющем таймфрейме. Основной таймфрейм зелёный всегда, поэтому он даёт 30 баллов, а различают сигналы остальные факторы. Без значимых новостей максимум 95: отсутствие новостей не считается подтверждением.</p>
+<p class="hint"><b>Отказ, а не минус.</b> Если индикатор фиксирует факт против сделки, вход не допускается вне зависимости от оценки: ADX ниже 20 или 25 и выше против сделки, красный индикатор на подтверждающем таймфрейме, красные EMA или MACD (или слабый RSI) на уточняющем, структура не подтверждает, встречный уровень ближе 1,5 ATR, объём ниже 0,5, прибыль к риску ниже минимума, цена ушла от сигнала дальше 0,5 ATR, новости против. Минус или меньше баллов дают риск и неопределённость: слабый объём, перегретый RSI на уточнении, ADX 20–25, жёлтые индикаторы подтверждающего таймфрейма.</p>
+<p class="hint"><b>Если актива нет в списке.</b> Либо у ядра нет сигнала (на основном таймфрейме не все три индикатора зелёные), либо сигнал есть, но вход не допущен: такие активы с причиной показаны ниже в блоке «Не допущены к входу». Новости в этом списке пока не учитываются, они подключаются в Telegram и карточке. Это расчётный отбор, а не рекомендация; решение о сделке за вами.</p></details>`;
 let cancelled = false, state = null, cdTimer = null;
 export let manualOpen = false;
 
@@ -26,7 +41,7 @@ export let manualOpen = false;
 export function feedResults(hz, res, at = Date.now()) {
   if (!state) state = { by: {}, notes: [], hz, filter: 'all', dir: 'all', at: {} };
   if (!state.at) state.at = {};
-  state.by[hz] = { results: res.results, stats: res.stats, gate: res.gate }; state.at[hz] = at;
+  state.by[hz] = { results: res.results, rejected: res.rejected || [], stats: res.stats, gate: res.gate }; state.at[hz] = at;
 }
 export const cachedFor = (hz) => (state && state.by[hz] && state.at && state.at[hz] ? { results: state.by[hz].results, at: state.at[hz] } : null);
 const clock = (t) => new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
@@ -36,7 +51,7 @@ export async function universe(note) {
   const b0 = fees && fees.brokers && fees.brokers[0];
   const stockFee = b0 ? b0.brokerRate + b0.exchangeStock : 0.001;
   const cryptoFee = (fees && fees.crypto && fees.crypto.okx && fees.crypto.okx.spot && fees.crypto.okx.spot.taker) || 0.001;
-  // Классы, выключенные в «Настройках анализа», не загружаются вовсе: так просмотр идёт быстрее.
+  // Классы, выключенные галочками «Анализировать», не загружаются вовсе: так просмотр идёт быстрее.
   const ovr = loadOverrides(localStorage), on = (c) => isEnabled(ovr, c);
   const list = [], seen = new Set();
   const push = (x, market, fee, load) => { const k = market + ':' + x.id; if (seen.has(k)) return; seen.add(k); list.push({ id: x.id, name: x.name || x.id, market, price: x.price, vol: x.vol, fee, load }); };
@@ -54,7 +69,8 @@ export async function universe(note) {
   return list;
 }
 
-async function withPatterns(results) {
+// Свечные фигуры: противоположная фигура на последней свече снимает допуск (причина pattern попадает в список недопущенных).
+async function withPatterns(results, dropped = []) {
   let mod = null; try { mod = await import('./candles.js'); } catch { /* без свечных фигур */ }
   if (!mod || !mod.scan) return results;
   const keep = [];
@@ -63,7 +79,7 @@ async function withPatterns(results) {
       const cs = r.main.map((c) => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c })), list = cs.length > 8 ? mod.scan(cs) : [];
       r.patterns = list.map((x) => ({ name: x.name, bias: x.bias, ago: cs.length - 1 - x.i }));
       const against = r.patterns.some((p) => p.ago === 0 && ((r.dir === 'long' && p.bias === 'bear') || (r.dir === 'short' && p.bias === 'bull')));
-      if (against) continue;
+      if (against) { dropped.push({ id: r.id, name: r.name, market: r.market, dir: r.dir, horizon: r.horizon, verdict: r.verdict, strength: r.strength, reason: 'pattern', text: WHY.pattern }); continue; }
     } catch { r.patterns = []; }
     keep.push(r);
   }
@@ -81,14 +97,12 @@ export function makeLoader() {
 }
 export const loadQuality = () => fetch('data/quality.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 
-// Один горизонт: общий просмотр с правилом структуры, затем фильтр по свечным фигурам и проверка свежести данных.
+// Один горизонт: просмотр на ядре (допущенные и недопущенные с причинами), затем фильтр по свечным фигурам и проверка свежести данных.
 export async function scanHorizon(assets, hz, { load, quality, isCancelled = () => false, onProgress } = {}) {
-  // Настройки класса актива (индикаторы, параметры, стоп и тейк) читаются в момент просмотра.
-  const ovr = loadOverrides(localStorage);
-  const res = await runScan(assets, hz, { load, allowShort: true, structure: true, concurrency: 6, isCancelled, onProgress, profileFor: (a, k) => profileFor(ovr, a.market, k) });
-  const results = await withPatterns(res.results);
+  const res = await runCoreScan(assets, hz, { load, concurrency: 6, isCancelled, onProgress });
+  const dropped = [], results = await withPatterns(res.results, dropped);
   const gate = gateResults(results, quality, { cryptoCopy: okx.state.sheet, moexCopy: !!(moex.usedSnapshot && moex.usedSnapshot.sheet) });
-  return { results: gate.results, stats: res.stats, gate: gate.notes };
+  return { results: gate.results, rejected: [...res.rejected, ...dropped], stats: res.stats, gate: gate.notes };
 }
 
 function close() { cancelled = true; manualOpen = false; const o = $('ogOv'); if (o) o.remove(); }
@@ -120,12 +134,12 @@ async function startAll() {
       onProgress: (s) => {
         const p = $('ogProg'), bar = $('ogBar'); if (!p) return;
         const el = (Date.now() - t0) / 1000, part = (i + s.done / s.total) / HZ_KEYS.length, eta = part > 0.02 ? Math.round((el / part) * (1 - part)) : 0;
-        p.textContent = `Горизонт ${i + 1} из 3, ${HZ[hz].label.toLowerCase()}: просмотрено ${s.done} из ${s.total}, подходят ${s.passed}, без данных ${s.noData}. Сейчас: ${s.current}. Осталось примерно ${eta} с.`;
+        p.textContent = `Горизонт ${i + 1} из 3, ${HZ[hz].label.toLowerCase()}: просмотрено ${s.done} из ${s.total}, допущено ${s.passed}, не допущено ${s.rejected || 0}, без данных ${s.noData}. Сейчас: ${s.current}. Осталось примерно ${eta} с.`;
         bar.style.width = Math.round(part * 100) + '%';
       },
     });
     if (!$('ogOv')) return;
-    by[hz] = { results: res.results, stats: res.stats, gate: res.gate };
+    by[hz] = { results: res.results, rejected: res.rejected, stats: res.stats, gate: res.gate };
   }
   if (!$('ogOv')) return;
   const first = HZ_KEYS.find((k) => by[k] && by[k].results.length) || HZ_KEYS.find((k) => by[k]) || 'mid';
@@ -136,28 +150,32 @@ async function startAll() {
 }
 
 function showResults() {
-  const hz = state.hz, cur = state.by[hz] || { results: [], stats: { done: 0, total: 0, noData: 0 }, gate: [] }, results = cur.results, stats = cur.stats, notes = state.notes, gate = cur.gate;
+  const hz = state.hz, cur = state.by[hz] || { results: [], rejected: [], stats: { done: 0, total: 0, noData: 0 }, gate: [] }, results = cur.results, stats = cur.stats, notes = state.notes, gate = cur.gate;
   // Карточка актива и расчёт на сумму ищут запись в lastRun: там всегда результаты выбранного горизонта.
   lastRun.results = results.slice(); lastRun.horizon = hz;
-  const rows = results.filter((r) => (state.filter === 'all' || r.market === state.filter) && (state.dir === 'all' || r.dir === state.dir));
+  const same = (r) => (state.filter === 'all' || r.market === state.filter) && (state.dir === 'all' || r.dir === state.dir);
+  const rows = results.filter(same), rej = (cur.rejected || []).filter(same);
   const dots = (l) => ['macd', 'ema', 'rsi'].map((k) => `<i class="dot ${esc(l[k])}"></i>`).join('');
-  const markets = ['all', ...new Set(results.map((r) => r.market))];
+  const markets = ['all', ...new Set([...results, ...(cur.rejected || [])].map((r) => r.market))];
   const tabs = HZ_KEYS.map((k) => `<button data-hz="${k}" class="${k === hz ? 'on' : ''}">${esc(HZ[k].label)}: ${state.by[k] ? state.by[k].results.length : '—'}</button>`).join('');
-  const w = loadWatch(localStorage), ovr = loadOverrides(localStorage);
+  const w = loadWatch(localStorage), ovr = loadOverrides(localStorage), sp = horizonSpec('crypto', hz);
   const stale = state.stale ? STALE : '';
-  const classes = `<div id="ogC" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0"><span class="hint" style="margin:0">Анализировать:</span>${Object.entries(CLASSES).filter(([c]) => c !== 'bond').map(([c, n]) => `<label style="display:inline-flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" data-c="${c}"${isEnabled(ovr, c) ? ' checked' : ''}> ${esc(n)}</label>`).join('')}</div><details style="margin:6px 0"><summary><b>Настройки анализа</b> <span class="hint">индикаторы, параметры, стоп и тейк для каждого класса и горизонта</span></summary><div id="ogProf"></div></details>`;
+  const classes = `<div id="ogC" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0"><span class="hint" style="margin:0">Анализировать:</span>${Object.entries(CLASSES).filter(([c]) => c !== 'bond').map(([c, n]) => `<label style="display:inline-flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" data-c="${c}"${isEnabled(ovr, c) ? ' checked' : ''}> ${esc(n)}</label>`).join('')}</div>${RULES_HTML}`;
   const watch = `<div id="ogW" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0"><span class="hint" style="margin:0">Следить каждые 30 минут:</span>${HZ_KEYS.map((k) => `<label style="display:inline-flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" data-w="${k}"${w[k] ? ' checked' : ''}> ${esc(HZ[k].label)} <span class="hint" data-cd="${k}" style="margin:0"></span></label>`).join('')}</div><p class="hint" style="margin:0 0 6px">Отмеченные горизонты пересматриваются сами раз в 30 минут, пока страница открыта. При новом совпадении звучит сигнал (если включён звук 🔔), а на кнопке «Общий анализ» показано число актуальных сделок. Нажатие на кнопку открывает уже найденное и ничего не пересматривает: новый просмотр запускает только «Просканировать заново».</p>`;
-  shell(`<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">Общий анализ: ${esc(HZ[hz].label.toLowerCase())}, найдено ${rows.length}</h2><div><button class="mini" id="ogAgain">Просканировать заново</button> <button class="mini" id="ogX">Закрыть</button></div></div>
+  const cnt = {};
+  for (const r of rej) cnt[r.reason] = (cnt[r.reason] || 0) + 1;
+  const top = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${esc(whyOf(k))}: ${n}`).join('; ');
+  const rejHtml = rej.length ? `<details style="margin:8px 0"><summary><b>Не допущены к входу: ${rej.length}</b> <span class="hint">${top ? 'чаще всего мешает: ' + top : ''}</span></summary><div class="scroll"><table id="ogR"><tr><th>Актив</th><th>Рынок</th><th>Напр.</th><th>Сила ядра</th><th>Что мешает</th></tr>${rej.slice(0, 80).map((r) => `<tr><td><b>${esc(r.name)}</b></td><td>${MARKET[r.market] || esc(r.market)}</td><td>${r.dir === 'long' ? 'Long' : 'Short'}</td><td>${Number.isFinite(r.strength) ? r.strength : '—'}</td><td>${esc(r.text || whyOf(r.reason))}</td></tr>`).join('')}</table></div>${rej.length > 80 ? '<p class="hint">Показаны первые 80.</p>' : ''}</details>` : '';
+  shell(`<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">Общий анализ: ${esc(HZ[hz].label.toLowerCase())}, допущено ${rows.length}</h2><div><button class="mini" id="ogAgain">Просканировать заново</button> <button class="mini" id="ogX">Закрыть</button></div></div>
   <div class="seg" id="ogH" style="margin:8px 0">${tabs}</div>${stale}${classes}${watch}
-  <p class="hint">${esc(HZ[hz].note)}. Стоп и цель в ATR берутся из настроек класса актива (стандарт для этого горизонта: ${HZ[hz].stopK} и ${HZ[hz].tpK}). Результаты на ${state.at && state.at[hz] ? clock(state.at[hz]) : '—'}. Просмотрено ${stats.done} из ${stats.total}${stats.cancelled ? ' (остановлено)' : ''}, без данных ${stats.noData}. Показаны только активы, где MACD, EMA и RSI согласны на всех таймфреймах горизонта, старший тренд не против, объём не ниже 0,5 от среднего, последний пробой структуры (BOS или CHoCH) направлен в сторону сделки, цена не за опорным свингом и на пути к цели нет свежей противоположной зоны order block; на последней свече нет противоположной свечной фигуры, а прибыль к риску после комиссий не ниже порога из настроек класса (стандарт ${HZ[hz].minRR}).${notes.length ? ' Не загрузилось: ' + notes.map(esc).join('; ') + '.' : ''}</p>
+  <p class="hint">${esc(HZ[hz].note)}. Стоп и цель ${sp.stopK} и ${sp.tpK} ATR, минимальная прибыль к риску после комиссий ${sp.minRR}, оценка для допуска не ниже 75. Результаты на ${state.at && state.at[hz] ? clock(state.at[hz]) : '—'}. Просмотрено ${stats.done} из ${stats.total}${stats.cancelled ? ' (остановлено)' : ''}, допущено ${stats.passed ?? results.length}, не допущено ${(cur.rejected || []).length}, без данных ${stats.noData}.${notes.length ? ' Не загрузилось: ' + notes.map(esc).join('; ') + '.' : ''}</p>
   ${gate && gate.length ? `<p class="hint"><b>Свежесть данных.</b> ${gate.map(esc).join(' ')}</p>` : ''}
   <div class="seg" id="ogF">${markets.map((m) => `<button data-m="${m}" class="${m === state.filter ? 'on' : ''}">${m === 'all' ? 'Все рынки' : MARKET[m]}</button>`).join('')}</div>
   <div class="seg" id="ogDir" style="margin-top:6px">${[['all', 'Long и Short'], ['long', 'Только Long'], ['short', 'Только Short']].map(([d, t]) => `<button data-d="${d}" class="${d === state.dir ? 'on' : ''}">${t}</button>`).join('')}</div>
-  ${rows.length ? `<div class="scroll"><table id="ogT"><tr><th>Актив</th><th>Рынок</th><th>Напр.</th><th>Цена</th><th>Согласие</th><th>Светофор</th><th>ATR, %</th><th>Стоп</th><th>Цель</th><th>R:R чистый</th></tr>${rows.map((r) => `<tr data-i="${results.indexOf(r)}" style="cursor:pointer"><td><b>${esc(r.name)}</b></td><td>${MARKET[r.market]}</td><td>${r.dir === 'long' ? 'Long' : 'Short' + (r.needMargin ? ' (маржа)' : '')}</td><td>${px(r.price)}</td><td>${nf(r.consensus * 100, 0)} %</td><td>${dots(r.lights)}</td><td>${nf(r.atrPct, 2)}</td><td>${px(r.stop)}</td><td>${px(r.tp)}</td><td>${nf(r.rr, 2)}</td></tr>`).join('')}</table></div>` : '<p>Сейчас нет активов, которые проходят все проверки на этом горизонте. Это нормальный результат: рынок не всегда даёт чёткие входы.</p>'}
-  <div id="ogD"></div>${panelHtml()}<p class="hint">Нажмите на строку, чтобы открыть карточку. Результат не гарантирует прибыль и не является инвестиционной рекомендацией.</p>`);
+  ${rows.length ? `<div class="scroll"><table id="ogT"><tr><th>Актив</th><th>Рынок</th><th>Напр.</th><th>Цена</th><th>Оценка</th><th>Светофор</th><th>ATR, %</th><th>Стоп</th><th>Цель</th><th>R:R чистый</th></tr>${rows.map((r) => `<tr data-i="${results.indexOf(r)}" style="cursor:pointer"><td><b>${esc(r.name)}</b></td><td>${MARKET[r.market]}</td><td>${r.dir === 'long' ? 'Long' : 'Short' + (r.needMargin ? ' (маржа)' : '')}</td><td>${px(r.price)}</td><td>${nf(r.score100, 0)}<br><small>${esc(r.scoreLabel || '')}</small></td><td>${dots(r.lights)}</td><td>${nf(r.atrPct, 2)}</td><td>${px(r.stop)}</td><td>${px(r.tp)}</td><td>${nf(r.rr, 2)}</td></tr>`).join('')}</table></div>` : '<p>Сейчас нет активов, которые проходят все проверки на этом горизонте. Это нормальный результат: рынок не всегда даёт чёткие входы. Что мешало, смотрите ниже в блоке «Не допущены к входу».</p>'}
+  ${rejHtml}<div id="ogD"></div>${panelHtml()}<p class="hint">Нажмите на строку, чтобы открыть карточку. Оценка 0–100 внутренний балл, а не вероятность. Результат не гарантирует прибыль и не является инвестиционной рекомендацией.</p>`);
   $('ogX').onclick = close; $('ogAgain').onclick = startAll;
   $('ogC').onchange = (e) => { const c = e.target.dataset && e.target.dataset.c; if (!c) return; setEnabled(localStorage, c, e.target.checked); window.dispatchEvent(new CustomEvent('ig-profiles', { detail: { cls: c } })); };
-  mountProfilePanel($('ogProf'));
   $('ogH').onclick = (e) => { const k = e.target.dataset && e.target.dataset.hz; if (k && state.by[k]) { state.hz = k; state.filter = 'all'; showResults(); } };
   $('ogF').onclick = (e) => { const m = e.target.dataset && e.target.dataset.m; if (m) { state.filter = m; showResults(); } };
   $('ogDir').onclick = (e) => { const d = e.target.dataset && e.target.dataset.d; if (d) { state.dir = d; showResults(); } };
@@ -176,7 +194,7 @@ function updCountdown() {
   for (const k of HZ_KEYS) { const el = document.querySelector(`[data-cd="${k}"]`); if (el) el.textContent = w[k] ? '(' + countdownText(true, hits[k], now) + ')' : ''; }
 }
 
-// Изменение классов или настроек делает показанный список устаревшим: об этом сообщается, пересчёт запускается кнопкой.
+// Изменение набора классов делает показанный список устаревшим: об этом сообщается, пересчёт запускается кнопкой.
 if (typeof window !== 'undefined') window.addEventListener('ig-profiles', () => {
   if (state) state.stale = true;
   const h = $('ogH'); if (h && !$('ogStale')) h.insertAdjacentHTML('afterend', STALE);
