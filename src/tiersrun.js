@@ -91,16 +91,17 @@ const fmtX = (tf) => (c) => {
   return /^(1d|1w|1M)/.test(String(tf)) ? d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit' }) : d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 };
 // Графики из тех же функций, что рисует карточка приложения, по реальным свечам основного таймфрейма: график идеи со всеми слоями и свечи с RSI и MACD. Возвращает графики и причину, если их нет.
+// Скользящие средние рисуются тех же периодов, по которым решает ядро (spec.ema из engine/horizons.js), с подписью на графике.
 function chartsFor(res, byTf, spec, name) {
   const tf = spec.roles.primary;
   try {
     const cs = clean(byTf[tf]);
     if (cs.length < 10) return { svgs: [], why: `нет свечей ${tf} для графика (получено ${cs.length})` };
-    const p = res.plan || {}, dir = res.dir || 'long', xl = fmtX(tf), title = `${name}, ${tf}`;
+    const p = res.plan || {}, dir = res.dir || 'long', xl = fmtX(tf), title = `${name}, ${tf}`, emas = spec.ema || [];
     const layers = { entry: true, stop: true, tp: true, sr: true, ema: true, swings: true, bos: true, ob: true, fvg: true };
-    const one = ideaChart({ candles: cs, dir, entry: p.entry, stop: p.stop, tp: p.tp, sr: levelsFrom(cs), show: 90, offset: 0, ema: [12, 26], xlabel: xl, title: 'График идеи ' + title, layers });
+    const one = ideaChart({ candles: cs, dir, entry: p.entry, stop: p.stop, tp: p.tp, sr: levelsFrom(cs), show: 90, offset: 0, ema: emas, xlabel: xl, title: 'График идеи ' + title, layers });
     const levels = res.plan ? [{ v: p.entry, label: 'Вход', color: '#8b949e' }, { v: p.stop, label: 'Стоп', color: '#f85149' }, { v: p.tp, label: 'Цель', color: '#2ea043' }] : [];
-    const two = candleChart({ candles: cs, show: 90, ema: [12, 26], levels, rsi: true, macd: true, xlabel: xl, title: 'График ' + title });
+    const two = candleChart({ candles: cs, show: 90, ema: emas, levels, rsi: true, macd: true, xlabel: xl, title: 'График ' + title });
     const svgs = [one, two].filter(Boolean);
     return svgs.length ? { svgs, why: '' } : { svgs, why: 'график не нарисовался' };
   } catch (e) { return { svgs: [], why: 'ошибка рисования: ' + e.message }; }
