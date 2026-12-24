@@ -3,6 +3,7 @@
 // Недостаток истории не превращается в нейтральный сигнал: при нехватке данных у основного или подтверждающего таймфрейма вердикт NO_TRADE с причиной.
 // Версия 1: тренд (EMA), импульс (MACD), перегрев (RSI), ATR, относительный объём, качество данных. Структура, уровни и фундамент подключаются отдельными шагами.
 // Для направленного вердикта (LONG или SHORT) дополнительно считаются структура рынка, уровни и ADX по закрытым свечам основного таймфрейма (res.ext). Вердикт они не меняют: их использует проверка входа (entrygate.js) и снимок условий входа.
+// План с нереальным ATR (десятки процентов за свечу), целью ниже нуля или стопом не с той стороны не допускается (plansane.js): это признак испорченных свечей.
 import { ema, rsi, macd, atr, last } from './indicators.js';
 import { volumeRatio } from './signal.js';
 import { horizonSpec, THRESH, HORIZON_KEYS, TF_SEC, CORE_VERSION } from './horizons.js';
@@ -10,6 +11,7 @@ import { resample4h } from './resample.js';
 import { structureCheck } from './structure.js';
 import { levelsFrom } from './sr.js';
 import { adxLast } from './adx.js';
+import { planProblem } from './plansane.js';
 
 const fin = Number.isFinite;
 const LV = { green: 1, yellow: 0, red: -1 };
@@ -118,6 +120,8 @@ export function analyzeHorizon(input) {
     return res;
   }
   res.dir = dir; res.plan = planFor(dir);
+  const bad = planProblem({ dir, price, stop: res.plan.stop, tp: res.plan.tp, atr: A, tf: spec.roles.primary });
+  if (bad) { res.verdict = 'NO_TRADE'; res.reasons = [bad]; return res; }
   if (fin(pv.volRatio) && pv.volRatio < THRESH.volMin) { res.verdict = 'NO_TRADE'; res.reasons = [`объём ${pv.volRatio.toFixed(2)} от среднего, ниже ${THRESH.volMin}`]; return res; }
   if (!(res.plan.rrNet >= spec.minRR)) { res.verdict = 'NO_TRADE'; res.reasons = [`прибыль к риску после комиссий ${res.plan.rrNet.toFixed(2)} ниже ${spec.minRR}`]; return res; }
   const strong = res.scores[dir] >= THRESH.strong && allGreen(C.lights[dir]) && !(E && anyRed(E.lights[dir]));

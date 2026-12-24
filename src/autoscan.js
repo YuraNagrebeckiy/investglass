@@ -1,14 +1,16 @@
 // Автопросмотр горизонтов «Общего анализа»: отмеченные галочками горизонты пересматриваются раз в 30 минут, пока страница открыта.
 // Фоновый просмотр не стартует сам при открытии страницы: он включается только после того, как вы запустили просмотр или отметили горизонт в этой сессии,
 // и идёт только пока вкладка видна (иначе при каждом входе поднимался весь список активов).
+// Окно «Общего анализа» может оставаться открытым: фоновый просмотр ждёт только пока идёт ручной (на экране кнопка «Остановить»), а не пока окно открыто.
 // При новом совпадении звучит сигнал «хорошая сделка» (если включён звук 🔔) и показывается уведомление; на кнопке «Общий анализ» стоит число актуальных сделок.
-import { universe, scanHorizon, makeLoader, loadQuality, manualOpen, feedResults, cachedFor } from './overview.js';
+import { universe, scanHorizon, makeLoader, loadQuality, feedResults, cachedFor } from './overview.js';
 import { notify } from './alerts.js';
 import { HZ } from './engine/scan.js';
 import { HZS, EVERY_MS, loadWatch, loadHits, saveHits, keysOf, newKeys, badgeCount, dueNow, label } from './engine/watch.js';
 
 const $ = (id) => document.getElementById(id);
 let busy = false, lastTime = 0, armed = false;
+const manualScanning = () => !!$('ogStop');
 
 function paint() {
   const b = $('ogBtn'); if (!b) return;
@@ -32,7 +34,7 @@ function record(hz, results, quiet, at = Date.now()) {
 }
 
 async function run(list) {
-  if (busy || manualOpen || !list.length) return;
+  if (busy || manualScanning() || !list.length) return;
   busy = true;
   try {
     const notes = [], assets = await universe((m) => notes.push(m));
@@ -40,8 +42,8 @@ async function run(list) {
     const load = makeLoader(), quality = await loadQuality();
     for (const hz of list) {
       if (document.hidden) break;
-      const res = await scanHorizon(assets, hz, { load, quality, isCancelled: () => document.hidden });
-      if (document.hidden) break;
+      const res = await scanHorizon(assets, hz, { load, quality, isCancelled: () => document.hidden || manualScanning() });
+      if (document.hidden || manualScanning()) break;
       feedResults(hz, res);
       record(hz, res.results, false);
       paint();
