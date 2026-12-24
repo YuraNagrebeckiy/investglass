@@ -2,6 +2,7 @@
 // Фоновый просмотр не стартует сам при открытии страницы: он включается только после того, как вы запустили просмотр или отметили горизонт в этой сессии,
 // и идёт только пока вкладка видна (иначе при каждом входе поднимался весь список активов).
 // Окно «Общего анализа» может оставаться открытым: фоновый просмотр ждёт только пока идёт ручной (на экране кнопка «Остановить»), а не пока окно открыто.
+// После пересчёта открытое окно перерисовывается само (refreshOpenWindow): нажимается текущая вкладка горизонта и возвращается выбранный фильтр рынка. Окно не трогается, если идёт ручной просмотр, в окне набирают текст или открыта карточка актива.
 // При новом совпадении звучит сигнал «хорошая сделка» (если включён звук 🔔) и показывается уведомление; на кнопке «Общий анализ» стоит число актуальных сделок.
 import { universe, scanHorizon, makeLoader, loadQuality, feedResults, cachedFor } from './overview.js';
 import { notify } from './alerts.js';
@@ -20,6 +21,20 @@ function paint() {
   if (!s) { s = document.createElement('span'); s.id = 'ogBadge'; s.style.cssText = 'display:inline-block;min-width:16px;height:16px;line-height:16px;border-radius:8px;background:#A94841;color:#fff;font-size:11px;margin-left:5px;text-align:center;padding:0 4px;vertical-align:middle'; b.appendChild(s); }
   s.textContent = String(n);
   b.title = `Актуальных сделок: ${n}. Последняя проверка ${lastTime ? new Date(lastTime).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '—'}. Нажмите, чтобы открыть найденное без нового просмотра.`;
+}
+
+function refreshOpenWindow() {
+  const ov = $('ogOv');
+  if (!ov || manualScanning()) return;
+  const a = document.activeElement;
+  if (a && ov.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+  const card = $('ogD');
+  if (card && card.innerHTML.trim()) return;
+  const tab = ov.querySelector('#ogH button.on');
+  if (!tab) return;
+  const m = ov.querySelector('#ogF button.on'), market = m && m.dataset ? m.dataset.m : null;
+  tab.click();
+  if (market && market !== 'all') { const o2 = $('ogOv'), b = o2 && o2.querySelector(`#ogF button[data-m="${market}"]`); if (b) b.click(); }
 }
 
 // Записывает результаты просмотра горизонта; о новых совпадениях сообщает звуком и уведомлением (базовый просмотр без звука).
@@ -47,6 +62,7 @@ async function run(list) {
       feedResults(hz, res);
       record(hz, res.results, false);
       paint();
+      refreshOpenWindow();
     }
   } catch { /* связь недоступна: повторим в следующий срок */ } finally { busy = false; paint(); }
 }

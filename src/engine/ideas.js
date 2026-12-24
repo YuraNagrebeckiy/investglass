@@ -1,6 +1,8 @@
 // Отбор лучших идей для Telegram: чистые функции без сети и браузера. Идея берётся из результата «Общего анализа» (corescan.js) без отдельного пересчёта.
 // Показываются не вероятность, а оценка 0–100 по правилам входа (score100.js) и история этого же актива на таких сигналах (backtest.js, малая выборка). Результаты прежнего сканера без score100 считаются по старой формуле.
+// Идея с нереальным планом (цель ниже нуля, ATR десятки процентов за свечу, стоп не с той стороны) не отбирается: plansane.js.
 import { NAMES as SC_NAMES, MAX as SC_MAX } from './score100.js';
+import { planProblem } from './plansane.js';
 
 export const IDEA_DEFAULTS = { on: false, topOnly: false, minScore: 75, max: 3, cooldownH: 6, hz: { short: false, mid: true, long: true } };
 export const TOP_MULT = 1.5;
@@ -54,6 +56,7 @@ export const ratingOf = (sc, t) => sc * (t === 'top' ? TOP_MULT : 1);
 export function pick(items, cfg = IDEA_DEFAULTS) {
   const out = [];
   for (const { r, hz, hist, news } of items) {
+    if (planProblem({ dir: r.dir, price: r.price, stop: r.stop, tp: r.tp, atr: r.atr, tf: r.mainTf })) continue;
     const t = tier(r, hist, news);
     if (!t || (cfg.topOnly && t !== 'top')) continue;
     const sc = score(r, hist, news);
