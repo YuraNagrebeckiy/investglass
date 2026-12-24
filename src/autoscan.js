@@ -1,7 +1,8 @@
-// Автопросмотр горизонтов «Общего анализа»: отмеченные галочками горизонты пересматриваются раз в 30 минут, пока страница открыта.
-// Фоновый просмотр не стартует сам при открытии страницы: он включается только после того, как вы запустили просмотр или отметили горизонт в этой сессии,
-// и идёт только пока вкладка видна (иначе при каждом входе поднимался весь список активов).
-// Окно «Общего анализа» может оставаться открытым: фоновый просмотр ждёт только пока идёт ручной (на экране кнопка «Остановить»), а не пока окно открыто.
+// Автопросмотр горизонтов «Общего анализа»: отмеченные галочками горизонты пересматриваются раз в 30 минут, пока страница открыта (видимая или фоновая вкладка, с окном или без).
+// Фоновый просмотр не стартует сам при открытии страницы, кроме случая, когда работает автоторговля (флаг ig_autotrade_run): ей нужны свежие кандидаты, поэтому в этом случае просмотр включается сразу. В остальных случаях он включается после того, как вы запустили просмотр или отметили горизонт в этой сессии.
+// Видимость вкладки больше не влияет на просмотр и не отменяет его. Ограничения от браузера остаются: в фоновой вкладке таймеры замедляются до раза в минуту, а мобильные браузеры могут замораживать или выгружать скрытую вкладку.
+// Окно «Общего анализа» может оставаться открытым. Фоновый просмотр ожидает ручной (кнопка «Остановить») не дольше 10 минут: если кнопка «зависла», она не блокирует торговлю.
+// Защита от зависания: если просмотр идёт дольше 25 минут (связь не отвечает), он отменяется и следующая попытка идёт по таймеру. В отсчёте «пора пересматривать» показывается реальная причина ожидания (why).
 // После пересчёта открытое окно перерисовывается само (refreshOpenWindow): нажимается текущая вкладка горизонта и возвращается выбранный фильтр рынка. Окно не трогается, если идёт ручной просмотр, в окне набирают текст или открыта карточка актива.
 // При новом совпадении звучит сигнал «хорошая сделка» (если включён звук 🔔) и показывается уведомление; на кнопке «Общий анализ» стоит число актуальных сделок.
 import { universe, scanHorizon, makeLoader, loadQuality, feedResults, cachedFor } from './overview.js';
@@ -10,8 +11,26 @@ import { HZ } from './engine/scan.js';
 import { HZS, EVERY_MS, loadWatch, loadHits, saveHits, keysOf, newKeys, badgeCount, dueNow, label } from './engine/watch.js';
 
 const $ = (id) => document.getElementById(id);
-let busy = false, lastTime = 0, armed = false;
+const RUNKEY = 'ig_autotrade_run', STUCK_MS = 25 * 60e3, MANUAL_WAIT_MS = 10 * 60e3;
+let busy = false, lastTime = 0, armed = false, since = 0, token = 0, lastNote = '', manualSince = 0;
 const manualScanning = () => !!$('ogStop');
+const autotradeOn = () => { try { return localStorage.getItem(RUNKEY) === '1'; } catch { return false; } };
+// Ручной просмотр ожидается не дольше 10 минут: зависшая кнопка «Остановить» не должна блокировать фоновый просмотр.
+function manualBlocks() {
+  if (!manualScanning()) { manualSince = 0; return false; }
+  if (!manualSince) manualSince = Date.now();
+  return Date.now() - manualSince < MANUAL_WAIT_MS;
+}
+
+// Почему просмотр сейчас не идёт (для отсчёта «пора пересматривать» в engine/watch.js).
+function why() {
+  if (busy) return `идёт фоновый просмотр (${Math.max(0, Math.round((Date.now() - since) / 60e3))} мин)`;
+  if (manualBlocks()) return 'идёт ручной просмотр, фоновый ждёт его окончания';
+  if (!armed && !autotradeOn()) return 'автоматический просмотр после открытия страницы ещё не включён: нажмите «Просканировать» или включите автоторговлю';
+  if (lastNote) return lastNote;
+  return 'запускаю в ближайшую минуту';
+}
+if (typeof globalThis !== 'undefined') globalThis.__igAutoWhy = why;
 
 function paint() {
   const b = $('ogBtn'); if (!b) return;
@@ -49,27 +68,32 @@ function record(hz, results, quiet, at = Date.now()) {
 }
 
 async function run(list) {
-  if (busy || manualScanning() || !list.length) return;
-  busy = true;
+  if (busy || manualBlocks() || !list.length) return;
+  busy = true; since = Date.now(); lastNote = '';
+  const my = ++token, cancelled = () => my !== token;
   try {
     const notes = [], assets = await universe((m) => notes.push(m));
-    if (!assets.length) return;
+    if (my !== token) return;
+    if (!assets.length) { lastNote = 'список активов не загрузился' + (notes.length ? ' (' + String(notes[notes.length - 1]).slice(0, 80) + ')' : '') + ', повторю через минуту'; return; }
     const load = makeLoader(), quality = await loadQuality();
     for (const hz of list) {
-      if (document.hidden) break;
-      const res = await scanHorizon(assets, hz, { load, quality, isCancelled: () => document.hidden || manualScanning() });
-      if (document.hidden || manualScanning()) break;
+      if (cancelled()) break;
+      const res = await scanHorizon(assets, hz, { load, quality, isCancelled: cancelled });
+      if (cancelled()) break;
       feedResults(hz, res);
       record(hz, res.results, false);
       paint();
       refreshOpenWindow();
     }
-  } catch { /* связь недоступна: повторим в следующий срок */ } finally { busy = false; paint(); }
+  } catch (e) { lastNote = 'связь недоступна' + (e && e.message ? ' (' + String(e.message).slice(0, 60) + ')' : '') + ', повторю через минуту'; } finally { if (my === token) busy = false; paint(); }
 }
 
 function tick() {
-  if (!armed || document.hidden) return;
-  const w = loadWatch(localStorage); run(dueNow(w, loadHits(localStorage), Date.now(), EVERY_MS));
+  if (busy && Date.now() - since > STUCK_MS) { token++; busy = false; lastNote = 'прошлый просмотр завис и отменён, запускаю заново'; }
+  if (!armed && autotradeOn()) armed = true;
+  if (!armed) return;
+  const w = loadWatch(localStorage);
+  run(dueNow(w, loadHits(localStorage), Date.now(), EVERY_MS));
 }
 
 if (typeof document !== 'undefined') {
@@ -83,8 +107,9 @@ if (typeof document !== 'undefined') {
     if (c && Date.now() - c.at < EVERY_MS) { record(key, c.results, true, c.at); paint(); return; }
     run([key]);
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+  document.addEventListener('visibilitychange', () => { tick(); });
   setInterval(tick, 60000);
+  setTimeout(tick, 8000);
   new MutationObserver(() => { if ($('ogBtn') && !$('ogBadge')) paint(); }).observe(document.body, { childList: true, subtree: true });
   paint();
 }
