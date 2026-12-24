@@ -1,7 +1,8 @@
-// Три уровня отбора в Telegram (этап 3): цикл просмотра, автомат уровней и сообщения. Работает, пока страница открыта; по умолчанию выключен.
+// Три уровня отбора в Telegram (этап 3): цикл просмотра, автомат уровней и сообщения. Работает, пока страница открыта (видимая или фоновая вкладка); по умолчанию выключен.
 // Кандидаты: допущенные активы «Общего анализа» (они же у автоторговли) и недопущенные с устранимой причиной (engine/corescan.js, lastRejected): их можно наблюдать на уровнях WATCH и POTENTIAL.
 // Расчёт идёт через assess() (analyzer.js + entryGate с настройками автоторговли + шкала 0–100 tierscale.js), поэтому уровни и решения совпадают с торговым ядром.
 // Токен и чат берутся из блока «Telegram». Состояние уровней и история хранятся на устройстве (tiers_state). Неотправленные сообщения ставятся в очередь и повторяются.
+// Видимость вкладки на отправку не влияет. Ограничения браузера остаются: в фоновой вкладке таймеры замедляются до раза в минуту, а мобильные браузеры могут замораживать или выгружать скрытую вкладку.
 import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
 import { createStore, idbBackend } from './store/simstore.js';
@@ -263,7 +264,7 @@ function draw() {
   if (!box) return;
   const o = cfg(), last = rd('tgt_last'), st = load(localStorage), s = summary(st).counts, hist = recent(st, 8), q = (rd('tgt_queue') || []).length;
   box.innerHTML = `<details><summary><b>Три уровня отбора в Telegram</b> <span class="hint">${o.on ? 'включены' : 'выключены'}: WATCH ${s.WATCH}, POTENTIAL ${s.POTENTIAL}, TOP ${s.TOP}</span></summary>
-  <p class="hint">Раз в ${o.everyMin} минут активы проходят то же ядро и те же правила входа, что у автоторговли и «Общего анализа», и получают оценку 0–100. <b>TOP SIGNAL</b>: отказов нет, оценка 75 и выше, вход допущен. <b>POTENTIAL</b>: направление подтверждено, отказов нет, оценка 60–74. <b>WATCH</b>: сигнал ядра есть, но входу мешает устранимая причина (например, ADX ниже 20, ближний встречный уровень, слабый объём, цена ушла) или оценка ниже 60. Сообщение уходит при входе в уровень, повышении, понижении, отмене или заметном изменении, а не каждый проход; в нём оценка, причины и что не хватает до следующего уровня. Работает, пока страница открыта; сделки не открывает. Токен и чат берутся из блока «Telegram».</p>
+  <p class="hint">Раз в ${o.everyMin} минут активы проходят то же ядро и те же правила входа, что у автоторговли и «Общего анализа», и получают оценку 0–100. <b>TOP SIGNAL</b>: отказов нет, оценка 75 и выше, вход допущен. <b>POTENTIAL</b>: направление подтверждено, отказов нет, оценка 60–74. <b>WATCH</b>: сигнал ядра есть, но входу мешает устранимая причина (например, ADX ниже 20, ближний встречный уровень, слабый объём, цена ушла) или оценка ниже 60. Сообщение уходит при входе в уровень, повышении, понижении, отмене или заметном изменении, а не каждый проход; в нём оценка, причины и что не хватает до следующего уровня. Работает, пока страница открыта (даже в фоновой вкладке); сделки не открывает. Токен и чат берутся из блока «Telegram».</p>
   <div class="row"><label><input type="checkbox" id="tgtOn"${o.on ? ' checked' : ''}> Присылать</label>${['WATCH', 'POTENTIAL', 'TOP'].map((k) => `<label><input type="checkbox" data-t="${k}"${o.tiers[k] ? ' checked' : ''}> Присылать ${k}</label>`).join('')}</div>
   <div class="row"><span class="hint" style="margin:0">Горизонты:</span>${HZS.map((k) => `<label><input type="checkbox" data-h="${k}"${o.hz[k] ? ' checked' : ''}> ${HZ_NAME[k]}</label>`).join('')}</div>
   <div class="row"><label>Сообщений за проход, не больше <input type="number" id="tgtMax" min="1" max="30" value="${o.maxMsgs}" style="width:64px"></label><label>Период, мин <input type="number" id="tgtEvery" min="5" max="120" value="${o.everyMin}" style="width:64px"></label></div>
@@ -288,5 +289,5 @@ function mount() {
 if (typeof document !== 'undefined') {
   new MutationObserver(mount).observe(document.body, { childList: true, subtree: true });
   mount();
-  setInterval(() => { if (cfg().on && !document.hidden && !busy && Date.now() >= nextAt) cycle(false); }, 60000);
+  setInterval(() => { if (cfg().on && !busy && Date.now() >= nextAt) cycle(false); }, 60000);
 }

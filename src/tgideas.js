@@ -1,6 +1,6 @@
 // Лучшие идеи в Telegram: графики, оценка качества, история актива, новости, торговый план и расчёт на суммы. Использует результаты «Общего анализа» (кэш overview.js), отдельного расчёта нет.
 // Графики те же, что рисует приложение (engine/ideachart.js и engine/svgchart.js): график идеи со входом, стопом, тейком, уровнями, структурой, EMA ядра и сценарием, затем свечи с RSI и MACD. Они переводятся в PNG (chartimg.js).
-// Работает, пока страница открыта. Токен и чат берутся из блока «Telegram» (tgnotify.js). Настройки идей хранятся в аккаунте (ключ ig_tgi), список отправленных только на устройстве (tgi_sent).
+// Работает, пока страница открыта (видимая или фоновая вкладка). Токен и чат берутся из блока «Telegram» (tgnotify.js). Настройки идей хранятся в аккаунте (ключ ig_tgi), список отправленных только на устройстве (tgi_sent).
 import { cachedFor } from './overview.js';
 import { HZS } from './engine/watch.js';
 import { backtest } from './engine/backtest.js';
@@ -135,7 +135,7 @@ function draw() {
   if (!box) return;
   const o = cfg(), last = rd('tgi_last');
   box.innerHTML = `<details><summary><b>Лучшие идеи в Telegram</b> <span class="hint">${o.on ? 'включены' : 'выключены'}</span></summary>
-  <p class="hint">Раз в проход просмотра в чат уходят до ${o.max} лучших идей: два графика приложения (график идеи со входом, стопом, тейком, уровнями, структурой и EMA, затем свечи с RSI и MACD), оценка качества 0–100 (это не вероятность), история этого актива на таких сигналах, новости, план и расчёт на суммы. «Топ» проходит жёсткие критерии и считается с коэффициентом ×1,5. Если сигнал пропал, карточка помечается устаревшей. Работает, пока страница открыта; токен и чат берутся из блока «Telegram».</p>
+  <p class="hint">Раз в проход просмотра в чат уходят до ${o.max} лучших идей: два графика приложения (график идеи со входом, стопом, тейком, уровнями, структурой и EMA, затем свечи с RSI и MACD), оценка качества 0–100 (это не вероятность), история этого актива на таких сигналах, новости, план и расчёт на суммы. «Топ» проходит жёсткие критерии и считается с коэффициентом ×1,5. Если сигнал пропал, карточка помечается устаревшей. Работает, пока страница открыта (даже в фоновой вкладке); токен и чат берутся из блока «Telegram».</p>
   ${ready() ? '' : '<p class="hint" style="color:var(--bad)">Сначала заполните токен и чат в блоке «Telegram».</p>'}
   <div class="row"><label><input type="checkbox" id="tgiOn"${o.on ? ' checked' : ''}> Присылать идеи</label><label><input type="checkbox" id="tgiTop"${o.topOnly ? ' checked' : ''}> Только топ</label>${HZS.map((k) => `<label><input type="checkbox" data-h="${k}"${o.hz[k] ? ' checked' : ''}> ${HZ_NAME[k]}</label>`).join('')}</div>
   <div class="row"><label>Мин. оценка <input type="number" id="tgiMin" min="0" max="100" value="${o.minScore}" style="width:70px"></label><label>Идей за проход <input type="number" id="tgiMax" min="1" max="10" value="${o.max}" style="width:60px"></label><label>Пауза повтора, ч <input type="number" id="tgiCd" min="1" max="72" value="${o.cooldownH}" style="width:60px"></label></div>
@@ -157,5 +157,5 @@ function mount() {
 if (typeof document !== 'undefined') {
   new MutationObserver(mount).observe(document.body, { childList: true, subtree: true });
   mount();
-  setInterval(() => { if (cfg().on && !document.hidden) run(false); }, 60000);
+  setInterval(() => { if (cfg().on) run(false); }, 60000);
 }
