@@ -82,7 +82,7 @@ async function runDiag(manual) {
         let size = null;
         if (gate.ok && !mine.length) {
           const { decision, candles } = buildDecision(an, { name: c.name, price, nowSec: Math.floor(now / 1000), fee: ec.feeRate });
-          size = openWithLimits(accts[cls], open[cls], decision, candles, { riskPct: ec.riskPct, allowShort: ec.allowShort !== false, minNotional: ec.minNotional, maxNotional: ec.maxNotional, sizing: 'slots', maxOpen: ec.maxOpen, maxSameDir: ec.maxSameDir, lot: lotOf(c), lev: ec.lev, fundingRate8h: ec.fundingRate8h });
+          size = openWithLimits(accts[cls], open[cls], decision, candles, { riskPct: ec.riskPct, reservePct: ec.reservePct, allowShort: ec.allowShort !== false, minNotional: ec.minNotional, maxNotional: ec.maxNotional, sizing: 'slots', maxOpen: ec.maxOpen, maxSameDir: ec.maxSameDir, lot: lotOf(c), lev: ec.lev, fundingRate8h: ec.fundingRate8h });
         }
         recs.push(makeRecord({ c, cls, an, price, gate, size, openPos: mine.length > 0, now }));
       } catch (e) { note('error', 'ошибка проверки: ' + e.message); }
