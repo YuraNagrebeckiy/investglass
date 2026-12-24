@@ -1,17 +1,22 @@
 // Синхронизация данных аккаунта между устройствами через Google Таблицу (sheets/Code.gs и sheets/Sync.gs).
 // У каждого ключа данных на сервере есть номер версии. Устройство отправляет изменённые ключи вместе с версией, на которой они основаны: если на сервере версия выше,
 // запись не принимается, а устройство получает свежее значение, объединяет по правилам engine/syncmerge.js и отправляет повторно. Кабинет и журнал уходят сразу после изменения.
+// Роль устройства (engine/devrole.js, ключ dev_role только на устройстве): основное устройство (торгует, шлёт в Telegram) никогда не перезагружает страницу из-за данных облака; устройство «только просмотр» данные получает, но ничего не отправляет в облако и в Telegram.
 import { mergeKey } from './engine/syncmerge.js';
+import { LOCAL_KEYS, isPrimary, mayPush } from './engine/devrole.js';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const RES = new Set(['ig_user', 'ig_users', 'ig_sound', 'ig_bsize', 'ig_theme']);
-// Служебные ключи устройства (список совпадений, флаг работы автоторговли, журнал перезапусков страницы): они меняются постоянно и важны только этому устройству.
-// В облако они не отправляются и из облака не принимаются: иначе каждое их изменение запускало бы синхронизацию и перезагрузку страницы.
-const LOCAL = new Set(['ig_og_hits', 'ig_autotrade_run', 'ig_life', 'ig_life_last', 'ig_starts']);
+// Служебные ключи устройства (список совпадений, флаг работы автоторговли, её пульс и снимок настроек, журнал перезапусков страницы): они меняются постоянно и важны только этому устройству.
+// В облако они не отправляются и из облака не принимаются: иначе каждое их изменение запускало бы синхронизацию и перезагрузку страницы на другом устройстве.
+const LOCAL = new Set(LOCAL_KEYS);
 const DEL = '__deleted__', LABEL = { ig_cabinet: 'Кабинет', ig_cabinetbak: 'Копия кабинета', ig_journal: 'Журнал' };
 const profile = localStorage.getItem('ig_user') || '';
 const PFX = profile ? 'u:' + profile + ':' : '';
 const MK = 'cloud3_' + profile;
+const role = () => { try { return localStorage.getItem('dev_role') || ''; } catch { return ''; } };
+const trading = () => { try { return localStorage.getItem('ig_autotrade_run') === '1'; } catch { return false; } };
+if (role() === 'viewer' && typeof window !== 'undefined' && window.fetch) { const f0 = window.fetch.bind(window); window.fetch = (u, o) => (String((u && u.url) || u).includes('api.telegram.org') ? Promise.reject(new TypeError('Failed to fetch')) : f0(u, o)); }
 const MSG = { auth: 'Неверное имя или пароль.', nouser: 'Такого имени нет в облаке: создайте аккаунт.', locked: 'Слишком много неверных попыток, подождите 10 минут.', bad: 'Некорректный запрос.', rate: 'Слишком частые запросы, подождите минуту.' };
 let cfg = null, meta = rdMeta(), busy = false, again = false, applying = false, timer = 0, timerAt = 0, status = '', lastOk = 0;
 
@@ -82,7 +87,9 @@ function setLocal(k, v) { applying = true; try { localStorage.setItem(k, v); } f
 function removeLocal(k) { applying = true; try { localStorage.removeItem(k); } finally { applying = false; } }
 
 // Проверяет защиту от петли: страница обновляется из-за облака не чаще одного раза в 3 минуты (метка в sessionStorage переживает перезагрузку).
+// Основное устройство (роль «основное» или идёт автоторговля) не перезагружается вообще: новые данные уже записаны в хранилище и применятся при следующем открытии.
 function reloadSoon() {
+  if (isPrimary(role(), trading())) { status = 'Получены новые данные из облака. Это основное устройство (идёт торговля), страница не перезагружается: данные применятся при следующем открытии.'; draw(); return; }
   const a = document.activeElement;
   if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { status = 'Получены новые данные: страница обновится, когда вы закончите ввод.'; draw(); setTimeout(reloadSoon, 8000); return; }
   let last = 0;
@@ -93,16 +100,18 @@ function reloadSoon() {
 }
 
 // Один цикл синхронизации: отправить изменённые ключи, получить чужие изменения, объединить, при конфликте повторить (до четырёх кругов).
+// Устройство «только просмотр» только получает данные (отправляемых ключей нет).
 async function sync(manual) {
   if (!active()) return;
   if (busy) { again = true; return; }
   busy = true; clearTimeout(timer); timerAt = 0;
   let changed = false;
   try {
-    if (!meta.init) { Object.keys(collect()).forEach((k) => { meta.dirty[k] = 1; }); meta.init = true; saveMeta(); }
+    const send = mayPush(role());
+    if (!meta.init) { if (send) Object.keys(collect()).forEach((k) => { meta.dirty[k] = 1; }); meta.init = true; saveMeta(); }
     for (let round = 0; round < 4; round++) {
       const d = {}, bk = {};
-      for (const k of Object.keys(meta.dirty)) { if (LOCAL.has(k)) { delete meta.dirty[k]; continue; } const v = localStorage.getItem(k); d[k] = v === null ? null : v; bk[k] = meta.revs[k] || 0; }
+      for (const k of Object.keys(meta.dirty)) { if (LOCAL.has(k)) { delete meta.dirty[k]; continue; } if (!send) continue; const v = localStorage.getItem(k); d[k] = v === null ? null : v; bk[k] = meta.revs[k] || 0; }
       const j = await post('sync', { since: meta.ver, d, bk }, 60000);
       for (const [k, rev] of Object.entries(j.applied || {})) { meta.revs[k] = rev; delete meta.dirty[k]; }
       const incoming = { ...(j.delta || {}), ...(j.conflicts || {}) }, choices = [];
@@ -126,10 +135,10 @@ async function sync(manual) {
         if (cloud) { setLocal(k, o.value); delete meta.dirty[k]; changed = true; } else meta.dirty[k] = 1;
       }
       saveMeta();
-      if (!Object.keys(meta.dirty).length) break;
+      if (!send || !Object.keys(meta.dirty).length) break;
     }
     lastOk = Date.now();
-    status = (manual ? 'Синхронизировано' : 'Сохранено') + ' в ' + new Date().toLocaleTimeString('ru-RU', { timeStyle: 'short' }) + (Object.keys(meta.dirty).length ? '. Часть изменений ещё отправляется.' : '.');
+    status = (manual ? 'Синхронизировано' : 'Сохранено') + ' в ' + new Date().toLocaleTimeString('ru-RU', { timeStyle: 'short' }) + (send && Object.keys(meta.dirty).length ? '. Часть изменений ещё отправляется.' : '.');
   } catch (e) {
     if (e.code === 'auth') { try { sessionStorage.removeItem('cloud_tok'); localStorage.removeItem('cloud_tok'); } catch { /* нет доступа */ } status = 'Пароль изменён на другом устройстве или неверен: выйдите и войдите снова.'; }
     else status = 'Нет связи с таблицей: ' + e.message + '. Изменения сохранены на устройстве и уйдут при появлении связи.';
@@ -145,14 +154,14 @@ async function ping() {
   if (!active() || busy || document.hidden) return;
   try {
     const j = await post('ping', null, 15000); lastOk = Date.now();
-    if (Number(j.ver) !== meta.ver || Object.keys(meta.dirty).length) sync();
+    if (Number(j.ver) !== meta.ver || (mayPush(role()) && Object.keys(meta.dirty).length)) sync();
   } catch (e) { if (e.code === 'auth') sync(); }
 }
 
 const SP = Storage.prototype, setI = SP.setItem, delI = SP.removeItem;
 const critical = (k) => k === 'ig_cabinet' || k === 'ig_journal';
 function markDirty(name) {
-  if (!active() || applying) return;
+  if (!active() || applying || !mayPush(role())) return;
   meta.dirty[name] = 1; saveMeta();
   const due = Date.now() + (critical(name) ? 400 : 3000);
   if (!timerAt || due < timerAt) { clearTimeout(timer); timerAt = due; timer = setTimeout(() => { timerAt = 0; sync(); }, due - Date.now()); }
@@ -165,9 +174,11 @@ function draw() {
   if (!cfg) { box.innerHTML = '<h3>Облако</h3><p class="hint">Сохранение в Google Таблицу не подключено. Инструкция в файле <b>sheets/README.md</b> репозитория.</p>'; return; }
   if (!accounts()[profile]) { box.innerHTML = '<h3>Облако</h3><p class="hint">Войдите под своим именем: тогда данные будут сохраняться в Google Таблицу.</p>'; return; }
   if (!active()) { box.innerHTML = '<h3>Облако</h3><p class="hint">Чтобы включить сохранение в Google Таблицу, выйдите и войдите снова с паролем.</p>' + (status ? `<p class="hint">${esc(status)}</p>` : ''); return; }
-  const n = Object.keys(meta.dirty).length;
-  box.innerHTML = `<h3>Облако</h3><p>Данные аккаунта <b>${esc(profile)}</b> сохраняются в Google Таблице и открываются на других устройствах по тому же имени и паролю. Новое с другого устройства подтягивается само (проверка раз в 25 секунд и при возврате на вкладку), кабинет и журнал отправляются сразу.</p><p class="hint">${esc(status)}${n ? ' Ждут отправки: ' + n + '.' : ''}${lastOk ? ' Последняя связь: ' + new Date(lastOk).toLocaleTimeString('ru-RU', { timeStyle: 'short' }) + '.' : ''}</p><button class="btn sm ghost" id="shSync">Синхронизировать</button>`;
+  const n = mayPush(role()) ? Object.keys(meta.dirty).length : 0;
+  box.innerHTML = `<h3>Облако</h3><p>Данные аккаунта <b>${esc(profile)}</b> сохраняются в Google Таблице и открываются на других устройствах по тому же имени и паролю. Новое с другого устройства подтягивается само (проверка раз в 25 секунд и при возврате на вкладку), кабинет и журнал отправляются сразу.</p><p class="hint">${esc(status)}${n ? ' Ждут отправки: ' + n + '.' : ''}${lastOk ? ' Последняя связь: ' + new Date(lastOk).toLocaleTimeString('ru-RU', { timeStyle: 'short' }) + '.' : ''}</p><button class="btn sm ghost" id="shSync">Синхронизировать</button><p class="hint" style="margin-top:8px">Роль этого устройства: <select id="shRole"><option value="">обычное</option><option value="primary">основное (торгует и шлёт в Telegram, страница не перезагружается из-за облака)</option><option value="viewer">только просмотр (ничего не отправляет в облако и в Telegram)</option></select></p>`;
   $('shSync').onclick = () => { status = 'Синхронизирую…'; draw(); sync(true); };
+  const sel = $('shRole'); sel.value = role();
+  sel.onchange = () => { if (sel.value === 'viewer') { meta.dirty = {}; saveMeta(); } localStorage.setItem('dev_role', sel.value); location.reload(); };
 }
 function mount() {
   const lg = $('lgBox');
@@ -274,6 +285,6 @@ function hookGate() {
   new MutationObserver(() => { mount(); if (cfg) hookGate(); }).observe(document.body, { childList: true, subtree: true });
   mount(); if (cfg) hookGate();
   if (active()) { sync(); setInterval(ping, 25000); }
-  document.addEventListener('visibilitychange', () => { if (!active()) return; if (document.hidden) { if (Object.keys(meta.dirty).length) sync(); } else sync(); });
+  document.addEventListener('visibilitychange', () => { if (!active()) return; if (document.hidden) { if (mayPush(role()) && Object.keys(meta.dirty).length) sync(); } else sync(); });
   window.addEventListener('online', () => { if (active()) sync(); });
 })();
