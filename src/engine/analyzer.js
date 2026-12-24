@@ -1,6 +1,6 @@
 // Аналитическое ядро: один актив, один горизонт, все расчёты в одном месте. Long и Short оцениваются независимо, горизонты не подменяют друг друга.
 // Индикаторы берутся из indicators.js и signal.js (volumeRatio), собственных реализаций EMA, RSI, MACD и ATR здесь нет.
-// Недостаток истории не превращается в нейтральный сигнал: при нехватке данных у основного или подтверждающего таймфрейма вердикт NO_TRADE с причиной.
+// Недостаток истории не превращается в нейтральный сигнал: при нехватке данных у основного или подтверждающего таймфрейма вердикт NO_TRADE с причиной. Если истории мало даже после глубокой загрузки, причина говорит прямо: горизонт для этого актива не считается (актив торгуется недавно или данные не добрались).
 // Версия 1: тренд (EMA), импульс (MACD), перегрев (RSI), ATR, относительный объём, качество данных. Структура, уровни и фундамент подключаются отдельными шагами.
 // Для направленного вердикта (LONG или SHORT) дополнительно считаются структура рынка, уровни и ADX по закрытым свечам основного таймфрейма (res.ext). Вердикт они не меняют: их использует проверка входа (entrygate.js) и снимок условий входа.
 // План с нереальным ATR (десятки процентов за свечу), целью ниже нуля или стопом не с той стороны не допускается (plansane.js): это признак испорченных свечей.
@@ -76,6 +76,7 @@ export function analyzeHorizon(input) {
   for (const tf of spec.tfs) {
     const role = roleOf[tf], info = { role, bars: 0, dropped: 0, closedKnown: true, derived: null };
     q.tfs[tf] = info;
+    const young = role === 'entry' ? '' : `: истории мало, горизонт «${spec.label}» для него не считается (актив торгуется недавно или данные не добрались)`;
     let raw = byTf[tf];
     if ((!raw || !raw.length) && spec.derived[tf] && byTf[spec.derived[tf]] && byTf[spec.derived[tf]].length) { raw = resample4h(byTf[spec.derived[tf]]); info.derived = spec.derived[tf]; }
     if (!raw || !raw.length) { (role === 'entry' ? limited : broken).push(`нет свечей ${tf} (${role === 'primary' ? 'основной' : role === 'confirm' ? 'подтверждение' : 'уточнение входа'})`); continue; }
@@ -85,10 +86,10 @@ export function analyzeHorizon(input) {
     if (!cl.known) limited.push(`${tf}: признака закрытия свечи нет, определено по времени`);
     if (info.derived) limited.push(`${tf}: построен из ${info.derived}`);
     if (meta[tf] && meta[tf].closeOnly) { (role === 'entry' ? limited : broken).push(`${tf}: источник даёт только цену закрытия, ATR и объём недостоверны`); continue; }
-    if (cl.candles.length < THRESH.minBars) { (role === 'entry' ? limited : broken).push(`${tf}: ${cl.candles.length} свечей, нужно не меньше ${THRESH.minBars}`); continue; }
+    if (cl.candles.length < THRESH.minBars) { (role === 'entry' ? limited : broken).push(`${tf}: ${cl.candles.length} свечей, нужно не меньше ${THRESH.minBars}${young}`); continue; }
     const v = tfValues(cl.candles, spec);
     const need = spec.ema.filter((p) => p !== 200 || spec.ema200Required).find((p) => !fin(v.emas[p]));
-    if (need !== undefined) (role === 'entry' ? limited : broken).push(`${tf}: недостаточно истории для EMA ${need} (${cl.candles.length} свечей)`);
+    if (need !== undefined) (role === 'entry' ? limited : broken).push(`${tf}: недостаточно истории для EMA ${need} (${cl.candles.length} свечей)${young}`);
     else if (!spec.ema200Required && !fin(v.emas[200])) limited.push(`${tf}: EMA 200 не рассчитана (мало истории), оценка без неё`);
     if (!fin(v.volRatio) && role === 'primary') limited.push(`${tf}: объёма нет в данных`);
     tfs[tf] = { role, values: v, lights: { long: tfLights(v, 'long', spec), short: tfLights(v, 'short', spec) } };
