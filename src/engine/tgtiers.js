@@ -52,7 +52,7 @@ function calcLines(res, calc) {
   const q = calc.pos;
   if (!q || !q.fits) return [...L, `Сумма ${nf(calc.amount.amount, 0)} ${c} (${calc.amount.from}): ${q ? q.why : 'расчёт недоступен'}.`];
   L.push(`Сумма ${nf(calc.amount.amount, 0)} ${c} (${calc.amount.from}): ${nf(q.qty, res.market === 'crypto' ? 6 : 0)} ${res.market === 'crypto' ? 'монет' : 'шт.'} на ${nf(q.notional, 2)} ${c}`);
-  L.push(`Комиссия, ${calc.fee.label}: ${nf(calc.fee.rate * 100, 2)} % на сторону, около ${nf(q.win.fee, 0)} ${c} за круг${calc.fee.verify ? ' (ставка не подтверждена договором)' : ''}`);
+  L.push(`Комиссия, ${calc.fee.label}: ${nf(calc.fee.rate * 100, 2)} % на сторону, около ${nf(q.win.fee, q.win.fee < 10 ? 2 : 0)} ${c} за круг${calc.fee.verify ? ' (ставка не подтверждена договором)' : ''}`);
   L.push(`Прибыль по цели: ${sgn(q.win.net)} ${c} (${q.win.pct > 0 ? '+' : ''}${nf(q.win.pct, 1)} %)`);
   L.push(`Убыток по стопу: ${sgn(q.loss.net)} ${c} (${q.loss.pct < 0 ? '−' : ''}${nf(Math.abs(q.loss.pct), 1)} %)`);
   if (calc.time) L.push(`Срок: ${calc.time.text}`);
@@ -97,7 +97,7 @@ function detailsOf(n, res, meta, now) {
     ...res.table.map((r) => `${ICON[r.state]} ${r.name}${hasScore ? '' : ` (${r.weight} %)`} — ${r.reason}`), ''];
   if (hasScore && res.scoreParts) L.push(`Оценка ${res.score100} из 100 (${res.scoreLabel}): ${scoreParts(res)}${penaltyText(res) ? '; минусы: ' + penaltyText(res) : ''}.`, '');
   if (n.tier === 'WATCH') L.push(`Причина попадания: ${res.why}`);
-  if (n.tier === 'POTENTIAL') L.push('Положительные факторы:', ...(res.positives.length ? res.positives.map((m) => `+ ${m}`) : ['нет']), 'Отрицательные факторы:', ...(res.negatives.length ? res.negatives.map((m) => `− ${m}`) : ['нет']));
+  if (n.tier === 'POTENTIAL') L.push('Положительные факторы:', ...(res.positives.length ? res.positives.map((m) => `+ ${m}`) : ['нет']), 'Отрицательные факторы:', ...(res.negatives.length ? res.negatives.map((m) => `− ${m}`) : [hasScore && res.scoreLacks ? `отказов нет, но до TOP не хватает: ${res.scoreLacks}` : 'отказов нет']));
   if (n.tier === 'TOP') L.push(hasScore ? `Причина высшего уровня: вердикт ядра ${res.core.verdict}, отказов нет, оценка ${res.score100} не ниже 75, правила входа автоторговли пройдены.` : `Причина высшего уровня: выполнены все ${res.conditions.length} проверок (тренд, объём и структура подтверждают, вердикт ядра ${res.core.verdict}, правила входа автоторговли пройдены).`, 'Основные риски:', ...res.risks.map((m) => `• ${m}`));
   if (n.tier !== 'TOP' && res.missing.length) L.push('', 'Чего не хватает:', ...res.missing.map((m) => `• ${m}`));
   L.push('', ...newsLines(meta.news), '', 'Не гарантия прибыли. TOP SIGNAL не обходит ограничения автоторговли. Виртуальный расчёт; размер позиции в итоге определяет автоторговля.');
