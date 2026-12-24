@@ -6,9 +6,11 @@ import { pageAll } from '../engine/paging.js';
 const ISS = 'https://iss.moex.com/iss';
 const IV = { '10m': 10, '1h': 60, '1d': 24, '1w': 7, '1M': 31 };
 const DAYS = { '10m': 5, '1h': 30, '1d': 420, '1w': 1900, '1M': 3650 };
-// Пока автоторговля включена (ig_autotrade_run), часовые свечи берутся за 130 дней постранично: ISS отдаёт не больше 500 строк за запрос, а 4h Мосбиржи строится из 1h и без этого не набирает 200 блоков для EMA 200 среднесрока и долгосрока.
-const DEEP_DAYS = 130;
-const deepOn = () => { try { return localStorage.getItem('ig_autotrade_run') === '1'; } catch { return false; } };
+// Часовые свечи всегда берутся за 200 календарных дней постранично: ISS отдаёт не больше 500 строк за запрос, а 4h Мосбиржи строится из 1h и без этого не набирает 200 свечей для EMA 200 среднесрока и долгосрока.
+// Результат по инструменту кэшируется на 4 минуты, чтобы три горизонта и проходы автоторговли не качали одно и то же. Строки с нулевой или неверной ценой отбрасываются: они дают нереальный ATR.
+const DEEP_DAYS = 200;
+const HCACHE = new Map(), HTTL = 4 * 60e3;
+const sane = (a) => a.filter((c) => [c.o, c.h, c.l, c.c].every((x) => Number.isFinite(x) && x > 0) && c.h >= c.l);
 
 const table = (js, t) => (js[t] ? js[t].data.map((r) => Object.fromEntries(js[t].columns.map((c, i) => [c, r[i]]))) : []);
 const get = (u, o) => getJson(u, { validate: (j) => j && typeof j === 'object', ...o });
@@ -137,10 +139,14 @@ export async function metals(opt = {}) {
 }
 
 async function rows(base, id, tf, o) {
-  const deep = tf === '1h' && deepOn(), from = new Date(Date.now() - (deep ? DEEP_DAYS : DAYS[tf]) * 864e5).toISOString().slice(0, 10);
+  const deep = tf === '1h', ck = base + '|' + id;
+  if (deep) { const h = HCACHE.get(ck); if (h && Date.now() - h.at < HTTL) return h.rows.slice(); }
+  const from = new Date(Date.now() - (deep ? DEEP_DAYS : DAYS[tf]) * 864e5).toISOString().slice(0, 10);
   const page = async (start) => table(await get(`${ISS}/engines/${base}/securities/${id}/candles.json?iss.meta=off&interval=${IV[tf]}&from=${from}${start ? '&start=' + start : ''}`, o), 'candles').map((r) => ({ t: ts(r.begin), o: r.open, h: r.high, l: r.low, c: r.close, v: r.volume }));
   // Первая страница обязательна; если одна из следующих не загрузилась, остаются уже полученные свечи.
-  return deep ? pageAll((s) => (s ? page(s).catch(() => []) : page(s)), { pause: () => sleep(120) }) : page(0);
+  const out = sane(deep ? await pageAll((s) => (s ? page(s).catch(() => []) : page(s)), { pause: () => sleep(120) }) : await page(0));
+  if (deep && out.length) HCACHE.set(ck, { at: Date.now(), rows: out });
+  return out;
 }
 
 export async function candles(id, tf, kind = 'shares/boards/TQBR', opt = {}) {
