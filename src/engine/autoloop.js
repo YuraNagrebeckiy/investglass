@@ -1,12 +1,14 @@
 // Цикл автоторговли: один проход по счетам и кандидатам. Всё внешнее (хранилища, анализ, цены, свечи) передаётся снаружи, поэтому логика проверяется тестами без браузера.
 // За проход: (1) открытые позиции прокручиваются по свечам и закрываются по стопу или тейку, (2) каждый кандидат пересчитывается ядром, проходит правила
 // «идеального входа» (entrygate.js, включая оценку 0–100 из score100.js) и лимиты суммы (autotrade.js), после чего позиция открывается виртуально. Деньги не настоящие.
+// Актив, по которому уже есть открытая позиция (на любом горизонте и в любую сторону), не пересчитывается и не открывается повторно, пока позиция не закрыта по стопу, тейку или вручную: смены направления «вход-выход» нет. В проходе он помечается «уже в сделке».
 import { entryGate, buildDecision } from './entrygate.js';
 import { openWithLimits } from './autotrade.js';
 import { settle, marginOf } from './simulator.js';
 
 const SILENT = new Set(['no_signal', 'duplicate', 'already_open']);
 const REPEAT_MS = 24 * 3600e3;
+const symOf = (p) => p.symbol || String(p.id || '').split(':')[1] || '';
 
 // ctx: { now, accounts: { crypto: { store, enabled, cfg, reserve?, cancel?, sync? }, moex: {...} }, candidates: [{ market, id, name, hz }], analyze(c), priceOf(c, analysis), loadTrack(position, cls), classOf(market), lotOf(candidate), memo, maxCandidates, maxNew }
 // cfg: { lev (плечо, только крипта), riskPct, minNotional, maxNotional, maxOpen, maxSameDir (лимит одинаковых позиций, 0: без лимита), feeRate, allowLong, allowShort, strongOnly, minStrength, maxChaseAtr, maxAgeMs, sizing }
@@ -61,6 +63,12 @@ export async function runCycle(ctx) {
       const acct = await a.store.getAccount();
       if (!acct) continue;
       const open = (await a.store.listPositions()).filter((p) => p.status !== 'closed');
+      const mine = open.find((p) => p.market === c.market && symOf(p) === c.id);
+      if (mine) {
+        progress(`${c.name || c.id}: уже в сделке (${mine.dir === 'long' ? 'Long' : 'Short'}, вход ${mine.entry}, стоп ${mine.stop}, цель ${mine.tp}), пропускаю до закрытия позиции.`);
+        await logSkip(a, c, 'already_open', 'Актив уже в сделке: пока позиция открыта, он не пересчитывается и не открывается повторно');
+        continue;
+      }
       if (cfg.maxOpen > 0 && open.length >= cfg.maxOpen) { out.skipped.push({ market: c.market, id: c.id, hz: c.hz, reason: 'max_open' }); continue; }
       progress(`Анализирую ${c.name || c.id}: пересчитываю индикаторы и сигнал…`);
       const an = await ctx.analyze(c);
