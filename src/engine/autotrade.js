@@ -1,18 +1,18 @@
 // Лимиты суммы входа для автоторговли: пользователь задаёт минимальную и максимальную сумму одной сделки.
 // Режим по умолчанию (риск): размер считается от риска на сделку и ограничивается сверху максимумом; если размер меньше минимума, вход пропускается.
-// Режим slots: выделенные деньги делятся на число свободных мест для одновременных сделок, берётся целое число лотов, вход по минимуму не пропускается (см. autosize.js).
+// Режим slots: выделенные деньги (за вычетом запаса reservePct) делятся на число свободных мест для одновременных сделок, берётся целое число лотов, вход по минимуму не пропускается (см. autosize.js).
 import { openPosition, equity, liqPrice, FUNDING_DEFAULT } from './simulator.js';
 import { slotSize } from './autosize.js';
 
 const fin = Number.isFinite;
 const refuse = (reason, text, extra = {}) => ({ ok: false, reason, text, ...extra });
 
-// Размер по слотам: стоп и тейк по плану ядра, залог по доле свободных денег, объём = залог × плечо. Комиссия входа и риск (для R) пересчитываются под итоговый объём; при плече считаются цена ликвидации и ставка фандинга.
+// Размер по слотам: стоп и тейк по плану ядра, залог по доле свободных денег (без запаса), объём = залог × плечо. Комиссия входа и риск (для R) пересчитываются под итоговый объём; при плече считаются цена ликвидации и ставка фандинга.
 function bySlots(acct, positions, decision, candles, opts, min, max, eq, openList) {
   const base = openPosition(acct, positions, decision, candles, { ...opts, equity: eq, minNotional: 0 });
   if (!base.ok) return base;
   const p = base.position, lev = Math.max(1, Math.floor(+opts.lev) || 1);
-  const s = slotSize({ cash: acct.cash, openCount: openList.length, maxOpen: opts.maxOpen, min, max: fin(max) ? max : 0, price: p.entry, lot: opts.lot, feeRate: p.feeRate, lev });
+  const s = slotSize({ cash: acct.cash, total: acct.budget || 0, reservePct: opts.reservePct || 0, openCount: openList.length, maxOpen: opts.maxOpen, min, max: fin(max) ? max : 0, price: p.entry, lot: opts.lot, feeRate: p.feeRate, lev });
   if (!s.ok) return refuse(s.reason, s.text);
   const notional = s.qty * p.entry, margin = notional / lev, feeIn = notional * p.feeRate;
   const lev1 = lev > 1, liq = lev1 ? liqPrice({ dir: p.dir, entry: p.entry, qty: s.qty, margin, feeIn, feeRate: p.feeRate }) : null;

@@ -1,15 +1,19 @@
 // Настройки автоторговли: хранение, проверка и преобразование для движка (autoloop.js). Без интерфейса и сети, поэтому проверяется тестами.
 // Разрешение на торговлю здесь не хранится: после перезагрузки страницы его нужно давать заново.
+// Запас (reserve): доля выделенных денег в процентах (5–10), которая не идёт в сделки: комиссии, проскальзывание, фандинг, остаток от округления лота. По умолчанию 5 % для Мосбиржи и 10 % для крипты.
 export const KEY = 'ig_autotrade_cfg_v1';
 export const TITLE = { crypto: 'Крипта', moex: 'Мосбиржа' };
 export const CURRENCY = { crypto: 'USDT', moex: 'RUB' };
 export const MAX_LEV = 50;
-const ACC = { on: false, budget: 0, min: 0, max: 0, risk: 1, maxOpen: 5, lev: 1 };
-export const CFG_DEFAULT = { crypto: { ...ACC }, moex: { ...ACC }, allowLong: true, allowShort: true, strongOnly: false, minStrength: 0 };
+export const RESERVE_OPTIONS = [5, 7, 10];
+export const RESERVE_DEFAULT = { crypto: 10, moex: 5 };
+export const RESERVE_HELP = 'Запас — часть выделенных денег, которая не идёт в сделки. Он покрывает комиссии, проскальзывание, фандинг и остаток от округления до лота. Чем больше запас, тем меньше сумма каждой сделки. 5 % подходит для Мосбиржи без плеча, 7 % для дорогих лотов или крипты без плеча, 10 % для крипты с плечом.';
+const ACC = { on: false, budget: 0, min: 0, max: 0, risk: 1, maxOpen: 5, lev: 1, reserve: 5 };
+export const CFG_DEFAULT = { crypto: { ...ACC, reserve: RESERVE_DEFAULT.crypto }, moex: { ...ACC, reserve: RESERVE_DEFAULT.moex }, allowLong: true, allowShort: true, strongOnly: false, minStrength: 0 };
 
 const merge = (o) => {
   const x = o && typeof o === 'object' ? o : {};
-  return { ...CFG_DEFAULT, ...x, crypto: { ...ACC, ...(x.crypto || {}) }, moex: { ...ACC, ...(x.moex || {}), lev: 1 } };
+  return { ...CFG_DEFAULT, ...x, crypto: { ...CFG_DEFAULT.crypto, ...(x.crypto || {}) }, moex: { ...CFG_DEFAULT.moex, ...(x.moex || {}), lev: 1 } };
 };
 export function loadCfg(storage) { try { return merge(JSON.parse(storage.getItem(KEY))); } catch { return merge(null); } }
 export function saveCfg(storage, cfg) { try { storage.setItem(KEY, JSON.stringify(cfg)); } catch { /* нет места */ } }
@@ -27,6 +31,7 @@ export function validateCfg(cfg) {
     if (a.max > 0 && a.min > a.max) errors.push(t + 'минимум входа больше максимума');
     if (a.budget > 0 && a.min > a.budget) errors.push(t + 'минимум входа больше выделенной суммы');
     if (!(a.risk > 0 && a.risk <= 5)) errors.push(t + 'риск на сделку должен быть от 0,01 до 5 %');
+    if (a.reserve !== undefined && !(a.reserve >= 5 && a.reserve <= 10)) errors.push(t + 'запас денег должен быть от 5 до 10 %');
     if (!(Number.isInteger(a.maxOpen) && a.maxOpen >= 1 && a.maxOpen <= 50)) errors.push(t + 'число открытых позиций от 1 до 50');
     if (c === 'crypto' && !(Number.isInteger(a.lev) && a.lev >= 1 && a.lev <= MAX_LEV)) errors.push(t + `плечо должно быть целым числом от 1 до ${MAX_LEV}`);
   }
@@ -36,6 +41,7 @@ export function validateCfg(cfg) {
 // max равен 0: ограничения сверху нет, размер определяется риском и свободными деньгами. Плечо только у крипты, у Мосбиржи всегда 1.
 export const toEngineCfg = (cfg, cls, feeRate) => ({
   riskPct: cfg[cls].risk, minNotional: cfg[cls].min, maxNotional: cfg[cls].max, maxOpen: cfg[cls].maxOpen, feeRate, lev: cls === 'crypto' ? Math.max(1, cfg[cls].lev || 1) : 1,
+  reservePct: Number.isFinite(+cfg[cls].reserve) ? +cfg[cls].reserve : 0,
   allowLong: cfg.allowLong, allowShort: cfg.allowShort, strongOnly: cfg.strongOnly, minStrength: cfg.minStrength,
   // Не больше двух одновременных позиций в одну сторону на одном горизонте по крипте: связанные альты ходят вместе и закрываются по стопу одной свечой. У Мосбиржи 0 (без этого лимита).
   maxSameDir: cls === 'crypto' ? 2 : 0,
