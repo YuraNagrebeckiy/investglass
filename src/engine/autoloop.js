@@ -1,10 +1,12 @@
 // Цикл автоторговли: один проход по счетам и кандидатам. Всё внешнее (хранилища, анализ, цены, свечи) передаётся снаружи, поэтому логика проверяется тестами без браузера.
 // За проход: (1) открытые позиции прокручиваются по свечам и закрываются по стопу или тейку, (2) каждый кандидат пересчитывается ядром, проходит правила
 // «идеального входа» (entrygate.js, включая оценку 0–100 из score100.js) и лимиты суммы (autotrade.js), после чего позиция открывается виртуально. Деньги не настоящие.
+// Если свечи основного загрузчика не доходят до момента входа (долгое отсутствие), они дополняются более ранними (deephistory.js, в браузере для крипты).
 // Актив, по которому уже есть открытая позиция (на любом горизонте и в любую сторону), не пересчитывается и не открывается повторно, пока позиция не закрыта по стопу, тейку или вручную: смены направления «вход-выход» нет. В проходе он помечается «уже в сделке».
 import { entryGate, buildDecision } from './entrygate.js';
 import { openWithLimits } from './autotrade.js';
 import { settle, marginOf } from './simulator.js';
+import { deepenTrack } from './deephistory.js';
 
 const SILENT = new Set(['no_signal', 'duplicate', 'already_open']);
 const REPEAT_MS = 24 * 3600e3;
@@ -22,7 +24,7 @@ export async function runCycle(ctx) {
     if (!a || !a.store) continue;
     try {
       if (!(await a.store.getAccount())) continue;
-      const t = await a.store.tick((p) => ctx.loadTrack(p, cls), { now });
+      const t = await a.store.tick(async (p) => deepenTrack(p, await ctx.loadTrack(p, cls), ctx.olderCandles || null), { now });
       for (const e of t.events) if (e.type !== 'no_data') out.events.push({ cls, ...e });
       if (a.sync) await a.sync();
     } catch (e) { out.errors.push(`${cls}: ${e.message}`); }

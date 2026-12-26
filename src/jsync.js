@@ -5,6 +5,7 @@
 import * as journal from './journal.js';
 import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
+import { candlesSince } from './data/okxdeep.js';
 import { store } from './ledgerstore.js';
 import { reconcile } from './engine/jledger.js';
 import { autoOutcome, autoText } from './engine/autoclose.js';
@@ -70,7 +71,8 @@ async function autoClose() {
     for (const r of journal.all().filter((x) => x.status === 'open' && x.ledger && x.ledger.opened)) {
       try {
         const age = (Date.now() - Date.parse(r.ts)) / 864e5, tf = age <= 10 ? '1h' : '1d';
-        const cs = await (r.market === 'crypto' ? okx : moex).candles(r.symbol, tf);
+        // Крипта старше 10 дней: часовые свечи с момента входа (архив OKX), а не дневные, чтобы тейк и стоп определялись точно.
+        const cs = r.market === 'crypto' && age > 10 && age <= 90 ? await candlesSince(r.symbol, '1h', Math.floor(Date.parse(r.ts) / 1000)) : await (r.market === 'crypto' ? okx : moex).candles(r.symbol, tf);
         tradePrices[r.symbol] = cs[cs.length - 1].c;
         const o = autoOutcome(r, cs);
         if (!o) continue;
