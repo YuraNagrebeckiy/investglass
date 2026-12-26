@@ -1,6 +1,7 @@
 // Запись сделок автоторговли в «Кабинет»: каждая виртуальная позиция проводится на счёте брокера как обычная сделка из журнала (покупка и закрытие, налоговая база по Мосбирже),
 // а деньги берутся из замороженного резерва и возвращаются в него. Резерв остаётся позицией «Автоторговля (резерв)» и равен свободным деньгам виртуального счёта.
 // Вместе с проводкой в позиции кабинета сохраняется полная копия позиции автоторговли (поле auto), чтобы после потери базы браузера её можно было восстановить.
+// В операции закрытия хранятся данные выхода (поле autoClose): по ним другое устройство закрывает свою копию позиции теми же цифрами (engine/adopt.js).
 // Операции проводятся одной проводкой кабинета и имеют постоянные номера (autoopen-<id>, autoclose-<id>): повторный вызов ничего не меняет. Чистые функции без страницы.
 import { openTrade, closeTrade, cashCur } from './tradeops.js';
 import { frozenOf, freezeId } from './cabinetlink.js';
@@ -60,8 +61,10 @@ export function mirrorOpen(cab, cls, pos, now = Date.now) {
 }
 
 // Закрытие: маржа с результатом возвращается на счёт и дальше в резерв (если резерв есть). pos.net: итог после всех затрат, как в симуляторе.
+// В операцию записываются данные выхода (autoClose), чтобы другое устройство могло закрыть свою копию позиции теми же цифрами.
 export function mirrorClose(cab, pos, now = Date.now) {
   const id = mirrorId(pos), credit = marginOf(pos) + pos.net + (pos.feeIn || 0), ts = (pos.exitT ? pos.exitT * 1000 : now());
+  const autoClose = { id: pos.id, exit: pos.exit, exitT: pos.exitT || Math.floor(ts / 1000), net: pos.net, gross: pos.gross, feeOut: pos.feeOut, reason: pos.exitReason || null };
   let missing = false;
   const r = cab.run((s) => {
     const b = s.brokers.find((x) => x.positions && x.positions[id]);
@@ -72,13 +75,13 @@ export function mirrorClose(cab, pos, now = Date.now) {
     const br = c.state.brokers.find((x) => x.key === b.key);
     if (c.back > 0 && br.positions && br.positions[freezeId(cls)]) cashToFreeze(br, cls, c.cur, c.back, ts);
     return c;
-  }, { opId: 'autoclose-' + pos.id, now: now() });
+  }, { opId: 'autoclose-' + pos.id, now: now(), extra: { autoClose } });
   if (r.error && !r.duplicate && !missing) return { ok: false, text: r.error };
   return { ok: true, missing, duplicate: !!r.duplicate };
 }
 
 // Отмена входа, если запись в базу автоторговли не удалась: всё возвращается в резерв без результата.
-export const mirrorCancel = (cab, pos, now = Date.now) => mirrorClose(cab, { ...pos, net: 0, exit: pos.entry, exitT: null }, now);
+export const mirrorCancel = (cab, pos, now = Date.now) => mirrorClose(cab, { ...pos, net: 0, exit: pos.entry, exitT: null, exitReason: 'cancel' }, now);
 
 // Приведение к общему виду: открытые позиции без отметки проводятся, закрытые с отметкой закрываются. Отметки пишутся в базу автоторговли.
 export async function syncMirror(simStore, cab, cls, now = Date.now) {

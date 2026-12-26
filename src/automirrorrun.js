@@ -1,11 +1,13 @@
 // Проводка сделок автоторговли в «Кабинет» (логика и тесты: engine/automirror.js). Грузится вместе с autorecover.js, до autopanel.js (см. boot.js).
 // Раз в 15 секунд (видимая или фоновая вкладка): открытые позиции автоторговли проводятся в кабинете из резерва, закрытые возвращают маржу с результатом.
 // Если при выключении кабинет отказал в возврате резерва («ig-mirror-thaw»: закрытия ещё не проведены), модуль проводит закрытия и повторяет возврат сам, один раз.
+// Перед проводкой база сверяется с кабинетом: позиции, которые уже закрыты там (другим устройством или вручную), закрываются здесь теми же данными (engine/adopt.js).
 // Стратегия, сигналы и панель не затрагиваются: модуль только читает базу автоторговли и пишет в кабинет.
 import { createStore, idbBackend } from './store/simstore.js';
 import { store as cab } from './ledgerstore.js';
 import { frozenOf, thawFunds, mirroredOpen } from './engine/cabinetlink.js';
 import { syncMirror } from './engine/automirror.js';
+import { adoptCabinetCloses } from './engine/adopt.js';
 import { TITLE, CURRENCY } from './engine/autocfg.js';
 import { notify } from './alerts.js';
 
@@ -26,6 +28,7 @@ async function sync() {
         if (!frozenOf(cab.read(), cls)) { want.delete(cls); continue; }
         const s = store(cls);
         if (!(await s.getAccount())) continue;
+        try { await adoptCabinetCloses(s, cab.read()); } catch { /* сверка повторится в следующий раз */ }
         const r = await syncMirror(s, cab, cls);
         for (const f of r.failed) if (!warned.has(f.id)) { warned.add(f.id); await log(cls, 'cfg', `Сделка ${f.id} не проведена в кабинете: ${f.text}`); }
         if (want.has(cls) && localStorage.getItem(RUNKEY) !== '1') {
