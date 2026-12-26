@@ -1,12 +1,11 @@
 {
- "updated": "2026-12-26T01:18:17.606Z",
+ "updated": "2026-12-26T10:17:46.857Z",
  "log": [
   "ok crypto okx: 25 бумаг, 58 рядов",
   "ok stocks 40 бумаг, 56 рядов",
   "funds: закреплённый фонд RU000A101NZ2 не найден среди 243 фондов",
-  "funds: всего 243, в копию 40, из них паев с малым оборотом 9",
+  "funds: всего 243, в копию 40, из них паев с малым оборотом 2",
   "ok funds 40 бумаг, 50 рядов",
-  "metals PLTRUB_TOM: fetch failed (UND_ERR_CONNECT_TIMEOUT) https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities/PLTRUB_TOM/candles.json",
-  "ok metals 3 бумаг, 6 рядов"
+  "ok metals 4 бумаг, 8 рядов"
  ]
 }
