@@ -1,5 +1,5 @@
 // Проводка сделок автоторговли в «Кабинет» (логика и тесты: engine/automirror.js). Грузится вместе с autorecover.js, до autopanel.js (см. boot.js).
-// Раз в 15 секунд, пока вкладка видна: открытые позиции автоторговли проводятся в кабинете из резерва, закрытые возвращают маржу с результатом.
+// Раз в 15 секунд (видимая или фоновая вкладка): открытые позиции автоторговли проводятся в кабинете из резерва, закрытые возвращают маржу с результатом.
 // Если при выключении кабинет отказал в возврате резерва («ig-mirror-thaw»: закрытия ещё не проведены), модуль проводит закрытия и повторяет возврат сам, один раз.
 // Стратегия, сигналы и панель не затрагиваются: модуль только читает базу автоторговли и пишет в кабинет.
 import { createStore, idbBackend } from './store/simstore.js';
@@ -48,6 +48,6 @@ async function sync() {
 if (typeof window !== 'undefined' && typeof localStorage !== 'undefined' && cab) {
   window.addEventListener('ig-mirror-thaw', (e) => { if (e.detail && e.detail.cls) want.add(e.detail.cls); sync(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
-  setInterval(() => { if (!document.hidden) sync(); }, EVERY);
+  setInterval(sync, EVERY);
   setTimeout(sync, 6000);
 }

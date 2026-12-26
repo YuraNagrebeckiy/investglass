@@ -1,5 +1,6 @@
 // Подключает связь журнала со счётом: каждые 2 секунды проверяет записи журнала и проводит покупки и закрытия через общее хранилище.
-// Каждые 60 секунд (пока вкладка видна) проверяет открытые сделки по свечам и сам закрывает сработавшие по тейку или стопу (работает и за время, пока страница была закрыта).
+// Каждые 60 секунд проверяет открытые сделки по свечам и сам закрывает сработавшие по тейку или стопу (работает и за время, пока страница была закрыта).
+// Видимость вкладки не влияет: проверка идёт и в фоновой вкладке. Ограничения браузера остаются: в фоновой вкладке таймеры замедляются до раза в минуту, а мобильные браузеры могут заморозить или выгрузить скрытую вкладку.
 // При возвращении на вкладку проверка запускается сразу. Результат (плюс или минус и сумма) показывается окном поверх всего экрана. Здесь же обновляются цены открытых позиций для «Кабинета».
 import * as journal from './journal.js';
 import * as okx from './data/okx.js';
@@ -63,11 +64,10 @@ function tick() {
 
 let closing = false;
 async function autoClose() {
-  if (!store || closing || document.hidden) return;
+  if (!store || closing) return;
   closing = true;
   try {
     for (const r of journal.all().filter((x) => x.status === 'open' && x.ledger && x.ledger.opened)) {
-      if (document.hidden) break;
       try {
         const age = (Date.now() - Date.parse(r.ts)) / 864e5, tf = age <= 10 ? '1h' : '1d';
         const cs = await (r.market === 'crypto' ? okx : moex).candles(r.symbol, tf);
@@ -87,13 +87,12 @@ async function autoClose() {
 
 let pricing = false;
 async function refreshPrices() {
-  if (!store || pricing || document.hidden) return;
+  if (!store || pricing) return;
   pricing = true;
   try {
     const open = [];
     for (const b of store.read().brokers) for (const p of Object.values(b.positions || {})) open.push(p);
     for (const p of open) {
-      if (document.hidden) break;
       try {
         const cs = await (p.market === 'crypto' ? okx : moex).candles(p.symbol, '1h');
         if (cs && cs.length) tradePrices[p.symbol] = cs[cs.length - 1].c;
