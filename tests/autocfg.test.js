@@ -4,7 +4,7 @@ import { CFG_DEFAULT, loadCfg, saveCfg, validateCfg, toEngineCfg, applyBudget } 
 import { createStore, memoryBackend } from '../src/store/simstore.js';
 
 const mem = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, v) }; };
-const good = () => ({ ...CFG_DEFAULT, crypto: { on: true, budget: 1000, min: 50, max: 300, risk: 1, maxOpen: 5 }, moex: { ...CFG_DEFAULT.moex } });
+const good = () => ({ ...CFG_DEFAULT, crypto: { on: true, budget: 1000, min: 50, max: 300, risk: 1, maxOpen: 5, lev: 1 }, moex: { ...CFG_DEFAULT.moex } });
 
 test('настройки сохраняются и дополняются значениями по умолчанию', () => {
   const s = mem();

@@ -10,7 +10,7 @@ test('делегированный обработчик: клик по #repGo з
     addEventListener: (t, f, cap) => handlers.push({ t, f, cap }), execCommand: () => true,
   };
   globalThis.MutationObserver = class { observe() {} };
-  globalThis.navigator = { clipboard: { writeText: async () => {} }, userAgent: 'x', onLine: true };
+  Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async () => {} }, userAgent: 'x', onLine: true }, configurable: true, writable: true });
   globalThis.localStorage = { length: 0, key: () => null, getItem: () => null };
   mk('cfgData'); els.cfgData.appendChild = () => {};
   globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '{}' });

@@ -12,7 +12,7 @@ test('sectors are guessed from issuer names', () => {
   assert.equal(sectorOf({ secid: 'X', name: 'Zzz 1Р' }), 'Прочее');
 });
 
-const mk = (o) => ({ secid: 'X', name: 'N', group: 'corp1', unit: 'SUR', pricePct: 99, face: 1000, accrued: 10, coupon: 20, monthly: true, ytm: 15, grossYield: 0.15, volToday: 5e6, trades: 50, spreadPct: 0.3, maturity: '2028-01-01', offer: null, amort: false, qual: null, ...o });
+const mk = (o) => ({ secid: 'X', name: 'N', group: 'corp1', unit: 'SUR', pricePct: 99, face: 1000, accrued: 10, coupon: 20, monthly: true, ytm: 15, grossYield: 0.15, volToday: 5e6, trades: 50, spreadPct: 0.3, maturity: '2028-01-01', offer: null, amort: false, qual: false, ...o });
 
 test('real price in rubles and sector filter step', () => {
   const p = prepare([mk({ secid: 'A', name: 'АФБАНК1Р20' }), mk({ secid: 'B', name: 'sГТЛК2Р-11' })], 14, new Date('2026-11-22'));

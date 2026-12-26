@@ -47,7 +47,7 @@ test('карточка: подпись до 1024 знаков, честные ф
   const idea = pick([{ r: mk(), hz: 'mid', hist: H, news: 'neutral' }], { ...IDEA_DEFAULTS, minScore: 0 })[0];
   const c = card(idea, { place: 1, news: ['+1 Заголовок (ссылка)'], now: Date.UTC(2026, 11, 16, 13, 0) });
   assert.ok(c.caption.length <= 1000 && c.text.length <= 3900);
-  assert.match(c.caption, /^🏆 ТОП #1 · FET Short · Крипта · среднесрок/); assert.match(c.caption, /не вероятность/); assert.match(c.caption, /9 из 14 прибыльных \(64 %\)/);
+  assert.match(c.caption, /^🏆 ТОП #1 · FET \(#FET\) · Short · Крипта · среднесрок/); assert.match(c.caption, /не вероятность/); assert.match(c.caption, /9 из 14 прибыльных \(64 %\)/);
   assert.match(c.text, /Торговый план/); assert.match(c.text, /1\s000 USDT/); assert.match(c.text, /отсутствие новостей|Новости \(оценка/);
   assert.equal(keyOf(mk(), 'mid'), 'crypto:FET-USDT:short:mid');
   assert.equal(histSummary(null).n, 0); assert.equal(histSummary({ n: 12, wins: 7, winRate: 7 / 12, avgR: 0.2 }).small, false);
