@@ -11,7 +11,7 @@ const mk = (dir = 'short', ext = undefined, over = {}) => ({
   tfs: { '1h': { values: { price: 100, atr: 2, rsi: 40, macdHist: -1.2, volRatio: 1.4, t: 111 }, lights: { short: L('green', 'green', 'green'), long: L('red', 'red', 'red') } }, '4h': { lights: { short: L('green', 'yellow', 'green') } }, '15m': { lights: { short: L('green', 'green', 'yellow') } } },
   ...(ext ? { ext } : {}), ...over,
 });
-const gate = (an, cfg = {}) => entryGate(an, 100, { now: NOW, ...cfg });
+const gate = (an, cfg = {}) => entryGate(an, 100, { now: NOW, scoreGate: false, ...cfg });
 
 test('без an.ext правила входа работают как раньше', () => {
   const g = gate(mk()); assert.equal(g.ok, true); assert.equal(g.levelAtr, null);

@@ -1,11 +1,12 @@
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execSync } from 'node:child_process';
 import { readdirSync, readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
 
 const run = (cmd, args) => {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', shell: process.platform === 'win32', maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   return ((r.stdout || '') + (r.stderr || '')).replace(/\x1b\[[0-9;]*m/g, '').trim();
 };
+const npmVersion = () => { try { return execSync('npm --version', { encoding: 'utf8' }).trim(); } catch { return '?'; } };
 const walk = (dir, out = []) => {
   if (!existsSync(dir)) return out;
   for (const n of readdirSync(dir)) {
@@ -23,7 +24,7 @@ const git = {
   log: run('git', ['log', '-12', '--format=%h %ad %s', '--date=short']),
 };
 
-const raw = run('node', ['--test', '--test-reporter=spec']);
+const raw = run(process.execPath, ['--test', '--test-reporter=spec']);
 const lines = raw.split(/\r?\n/);
 const strip = (s) => s.replace(/\s*\(\d+(\.\d+)?ms\)\s*$/, '').trim();
 const failed = [...new Set(lines.filter((l) => /^\s*✖/.test(l) && !/^\s*✖ failing/.test(l)).map((l) => strip(l.replace(/^\s*✖\s*/, ''))))];
@@ -38,7 +39,7 @@ const pkg = existsSync('package.json') ? JSON.parse(readFileSync('package.json',
 
 const md = `# InvestGlass — контекст для нового окна
 Собрано: ${new Date().toISOString()}
-Node: ${process.version} · npm: ${run('npm', ['--version'])} · ОС: ${process.platform}
+Node: ${process.version} · npm: ${npmVersion()} · ОС: ${process.platform}
 
 ## Git
 Ветка: ${git.branch}
