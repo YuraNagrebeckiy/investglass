@@ -1,10 +1,16 @@
 // Общий показ автоторговли для «Кабинета» и вкладки «Журнал»: счёт по каждому рынку, открытые и закрытые автоматические позиции и кнопки скачивания (сделки, решения и отказы, операции кабинета, полная копия).
-// Только чтение: хранилище виртуальной торговли и кабинет не изменяются.
+// Показ только читает хранилище виртуальной торговли и кабинет. Единственное действие: кнопка «Закрыть» у открытой позиции закрывает её по текущей цене (engine/closeone.js), проводит закрытие в кабинете (engine/automirror.js) и отправляет сообщение о выходе в Telegram.
+// Закрыть можно на устройстве, где лежит база автоторговли; на другом устройстве позиции этого счёта в базе нет, и кнопки не будет.
+import * as okx from './data/okx.js';
+import * as moex from './data/moex.js';
 import { createStore, idbBackend } from './store/simstore.js';
 import { store as cab } from './ledgerstore.js';
 import { frozenOf } from './engine/cabinetlink.js';
 import { TITLE, CURRENCY } from './engine/autocfg.js';
 import { summarize, openRow, closedRow } from './engine/autoview.js';
+import { closeOne } from './engine/closeone.js';
+import { syncMirror } from './engine/automirror.js';
+import { notify } from './alerts.js';
 import * as X from './engine/autoexport.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -15,6 +21,13 @@ const when = (ms) => (ms > 0 ? new Date(ms).toLocaleString('ru-RU', { day: '2-di
 const cls = (x) => (x > 0 ? 'good' : x < 0 ? 'bad' : '');
 const stores = {};
 const store = (c) => (stores[c] ||= createStore(idbBackend('investglass-sim-' + c)));
+const NO_MOEX = new Set(['5m', '15m', '30m', '4h']), NO_OKX = new Set(['10m']);
+function loadCandles(c, tf) {
+  if (c.market === 'crypto') return NO_OKX.has(tf) ? Promise.reject(new Error('таймфрейм недоступен')) : okx.candles(c.id, tf, 300);
+  if (NO_MOEX.has(tf)) return Promise.reject(new Error('таймфрейм недоступен'));
+  if (c.market === 'fx') return moex.fx(c.id.replace('RUB', ''), tf).then((r) => r.candles);
+  return moex.candles(c.id, tf);
+}
 
 async function section(c) {
   let acc = null, ps = [];
@@ -24,7 +37,7 @@ async function section(c) {
   let fz = null; try { fz = frozenOf(cab.read(), c); } catch { /* кабинет недоступен */ }
   const v = summarize(acc, ps), open = v.open.map(openRow), closed = v.closed.slice(0, 15).map(closedRow);
   const head = `<p class="hint"><b>${TITLE[c]}</b> (виртуальная), счёт брокера: ${fz ? esc(fz.name) : 'резерв в кабинете не заморожен'}. Выделено ${nf(v.budget)} ${cur}, свободно ${nf(v.free)}, в сделках ${nf(v.invested)} (${open.length} поз.), результат закрытых ${sg(v.realized)} ${cur}${v.n ? ` (${v.wins} из ${v.n} в плюс)` : ''}, комиссии −${nf(v.fees)}.${v.ok === false ? ` <b class="bad">Деньги счёта не сходятся с позициями на ${nf(Math.abs(v.drift))} ${cur}: нужна проверка.</b>` : ''}</p>`;
-  const openT = open.length ? `<div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Открыта</th><th>Вход</th><th>Объём</th><th>В сделке</th><th>Стоп</th><th>Тейк</th><th></th></tr>${open.map((r) => `<tr><td>${esc(r.name)} <span class="tag">авто</span></td><td>${r.dir === 'short' ? 'Short' : 'Long'}</td><td>${esc(when(r.at))}</td><td>${px(r.entry)}</td><td>${nf(r.qty, 6)}</td><td>${nf(r.notional)} ${cur}</td><td>${px(r.stop)}</td><td>${px(r.tp)}</td><td>${r.review ? 'проверить' : ''}</td></tr>`).join('')}</table></div>` : '<p class="hint">Открытых автоматических позиций нет.</p>';
+  const openT = open.length ? `<div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Открыта</th><th>Вход</th><th>Объём</th><th>В сделке</th><th>Стоп</th><th>Тейк</th><th></th></tr>${open.map((r, i) => `<tr><td>${esc(r.name)} <span class="tag">авто</span></td><td>${r.dir === 'short' ? 'Short' : 'Long'}</td><td>${esc(when(r.at))}</td><td>${px(r.entry)}</td><td>${nf(r.qty, 6)}</td><td>${nf(r.notional)} ${cur}</td><td>${px(r.stop)}</td><td>${px(r.tp)}</td><td>${r.review ? 'проверить ' : ''}<button class="mini" type="button" data-axclose="${esc(v.open[i].id)}" data-axcls="${c}">Закрыть</button></td></tr>`).join('')}</table></div>` : '<p class="hint">Открытых автоматических позиций нет.</p>';
   const closedT = closed.length ? `<details><summary>Закрытые автоматические сделки (последние ${closed.length})</summary><div class="scroll"><table><tr><th>Актив</th><th>Напр.</th><th>Вход</th><th>Выход</th><th>Закрыта</th><th>Причина</th><th>Итог</th></tr>${closed.map((r) => `<tr><td>${esc(r.name)} <span class="tag">авто</span></td><td>${r.dir === 'short' ? 'Short' : 'Long'}</td><td>${px(r.entry)}</td><td>${px(r.exit)}</td><td>${esc(when(r.at))}</td><td>${esc(r.reason)}</td><td><b class="${cls(r.net)}">${sg(r.net)} ${cur}</b>${Number.isFinite(r.pnlR) ? ` <small>${sg(r.pnlR)} R</small>` : ''}</td></tr>`).join('')}</table></div></details>` : '';
   return head + openT + closedT;
 }
@@ -48,9 +61,26 @@ async function download(kind) {
   if (kind === 'trades') return save(X.fileName('trades'), X.toCsv(X.tradeCols(), X.tradeRows(positions, from)), CSV);
   if (kind === 'decisions') return save(X.fileName('decisions'), X.toCsv(X.decisionCols(), X.decisionRows(decisions, from)), CSV);
 }
+// Принудительное закрытие одной позиции: по текущей цене, затем проводка в кабинете и сообщение о выходе (toast уходит в Telegram).
+async function forceClose(c, id) {
+  const s = store(c), p = (await s.listPositions()).find((x) => x.id === id && x.status !== 'closed');
+  if (!p) throw new Error('позиция уже закрыта или не найдена');
+  if (!confirm(`Закрыть ${p.symbol} (${p.dir === 'short' ? 'Short' : 'Long'}) по текущей цене? Результат запишется в кабинет и журнал.`)) return;
+  const r = await closeOne(s, id, async (pos) => { const cs = await loadCandles({ market: pos.market, id: pos.symbol }, pos.tf); return cs && cs.length ? cs[cs.length - 1].c : NaN; });
+  if (!r.ok) throw new Error(r.text);
+  try { await syncMirror(s, cab, c); } catch { /* проводку повторит автоматический синхронизатор кабинета */ }
+  notify('Автоторговля: выход', `${p.symbol}: закрыто вручную`, 'reversal');
+  setTimeout(() => { window.dispatchEvent(new Event('ig-ledger')); window.dispatchEvent(new Event('ig-journal')); }, 4200);
+}
 if (typeof document !== 'undefined') {
   document.addEventListener('change', (e) => { const s = e.target; if (s && s.classList && s.classList.contains('axPeriod')) axDays = +s.value; });
   document.addEventListener('click', async (e) => {
+    const k = e.target.closest && e.target.closest('[data-axclose]');
+    if (k) {
+      k.disabled = true;
+      try { await forceClose(k.dataset.axcls, k.dataset.axclose); } catch (err) { alert('Не удалось закрыть: ' + err.message); } finally { k.disabled = false; }
+      return;
+    }
     const b = e.target.closest && e.target.closest('[data-ax]');
     if (!b) return;
     b.disabled = true;
