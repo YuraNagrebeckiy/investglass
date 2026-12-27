@@ -2,6 +2,7 @@
 // сразу на трёх горизонтах (краткосрок, среднесрок, долгосрок) и показывает те, где сигнал ядра допущен к входу по единым правилам (engine/corescan.js): три индикатора на основном таймфрейме, подтверждение старшего таймфрейма,
 // затем ADX, объём, структура рынка, уровни, прибыль к риску после комиссий и оценка 0–100 (score100.js). Недопущенные с причинами показываются отдельным списком.
 // Напротив каждого горизонта можно поставить галочку: тогда он пересматривается каждые 30 минут (autoscan.js), при новом совпадении звучит сигнал, а на кнопке появляется число актуальных сделок.
+// Стиль отбора (пороги оборота), эшелоны акций и валютные пары БКС берутся из engine/scanplan.js, выбор делает scanopts.js.
 import * as okx from './data/okx.js';
 import * as moex from './data/moex.js';
 import { HZ, lastRun } from './engine/scan.js';
@@ -11,6 +12,8 @@ import { gateResults } from './engine/gate.js';
 import { loadWatch, saveWatch, loadHits, countdownText, HZS } from './engine/watch.js';
 import { panelHtml } from './learn.js';
 import { CLASSES, loadOverrides, isEnabled, setEnabled } from './engine/profile.js';
+import { readStyle, readLevels, volMin, passCrypto, passLiquid, FX_BCS, makeFeed, classCounts, CLASS_ORDER, CLASS_TITLE, STYLES, STEPS } from './engine/scanplan.js';
+import './scanopts.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -53,19 +56,21 @@ export async function universe(note) {
   const cryptoFee = (fees && fees.crypto && fees.crypto.okx && fees.crypto.okx.spot && fees.crypto.okx.spot.taker) || 0.001;
   // Классы, выключенные галочками «Анализировать», не загружаются вовсе: так просмотр идёт быстрее.
   const ovr = loadOverrides(localStorage), on = (c) => isEnabled(ovr, c);
+  // Стиль отбора задаёт пороги суточного оборота (консервативный = прежние 2 млн для крипты, 5 млн для акций, 2 млн для фондов), эшелоны акций выбираются галочками.
+  const style = readStyle(localStorage), levels = readLevels(localStorage);
   const list = [], seen = new Set();
-  const push = (x, market, fee, load) => { const k = market + ':' + x.id; if (seen.has(k)) return; seen.add(k); list.push({ id: x.id, name: x.name || x.id, market, price: x.price, vol: x.vol, fee, load }); };
+  const push = (x, market, fee, load) => { const k = market + ':' + x.id; if (seen.has(k)) return; seen.add(k); list.push({ id: x.id, name: x.name || x.id, market, price: x.price, vol: x.vol, fee, load, level: x.level }); };
   const mx = (tf, id) => (NO_MOEX.has(tf) ? Promise.reject(new Error('tf')) : withTimeout(moex.candles(id, tf), 20000));
   const prev = moex.mode.kind;
   if (on('stock')) try {
     moex.setMode('stocks');
-    const st = await moex.stocks([1, 2]);
-    st.filter((x) => !(x.vol > 0) || x.vol >= 5e6).forEach((x) => push(x, 'stock', stockFee, (tf) => mx(tf, x.id)));
+    const st = await moex.stocks(levels);
+    st.filter((x) => passLiquid(x, volMin(style, 'stock'))).forEach((x) => push(x, 'stock', stockFee, (tf) => mx(tf, x.id)));
   } catch (e) { note('Акции: ' + e.message); } finally { moex.setMode(prev); }
-  if (on('fund')) try { (await moex.funds()).filter((f) => !moex.isMoneyMarket(f) && !f.low && (!(f.vol > 0) || f.vol >= 2e6)).forEach((x) => push(x, 'fund', stockFee, (tf) => mx(tf, x.id))); } catch (e) { note('Фонды: ' + e.message); }
+  if (on('fund')) try { (await moex.funds()).filter((f) => !moex.isMoneyMarket(f) && !f.low && passLiquid(f, volMin(style, 'fund'))).forEach((x) => push(x, 'fund', stockFee, (tf) => mx(tf, x.id))); } catch (e) { note('Фонды: ' + e.message); }
   if (on('metal')) try { (await moex.metals()).forEach((x) => push(x, 'metal', stockFee, (tf) => mx(tf, x.id))); } catch (e) { note('Металлы: ' + e.message); }
-  if (on('fx')) ['USD', 'EUR', 'CNY'].forEach((c) => push({ id: c + 'RUB', name: c + '/RUB' }, 'fx', 0.0005, (tf) => (NO_MOEX.has(tf) ? Promise.reject(new Error('tf')) : withTimeout(moex.fx(c, tf).then((r) => r.candles), 25000))));
-  if (on('crypto')) try { (await okx.topUsdt(100)).filter((x) => x.vol >= 2e6).forEach((x) => push(x, 'crypto', cryptoFee, (tf) => (NO_OKX.has(tf) ? Promise.reject(new Error('tf')) : withTimeout(okx.candles(x.id, tf, 300), 20000)))); } catch (e) { note('Крипта: ' + e.message); }
+  if (on('fx')) FX_BCS.forEach(({ code: c }) => push({ id: c + 'RUB', name: c + '/RUB' }, 'fx', 0.0005, (tf) => (NO_MOEX.has(tf) ? Promise.reject(new Error('tf')) : withTimeout(moex.fx(c, tf).then((r) => r.candles), 25000))));
+  if (on('crypto')) try { (await okx.topUsdt(100)).filter((x) => passCrypto(x, volMin(style, 'crypto'))).forEach((x) => push(x, 'crypto', cryptoFee, (tf) => (NO_OKX.has(tf) ? Promise.reject(new Error('tf')) : withTimeout(okx.candles(x.id, tf, 300), 20000)))); } catch (e) { note('Крипта: ' + e.message); }
   return list;
 }
 
@@ -117,18 +122,31 @@ function shell(inner) {
   return o;
 }
 
+// Ход просмотра: по каждому классу сколько активов в списке и какие уже просмотрены (у акций в скобках эшелон). Кнопка показывает весь список, по умолчанию видны последние 12.
+let feed = null, feedFull = false, feedAt = 0;
+function drawFeed() {
+  const el = $('ogFeed');
+  if (!el || !feed) return;
+  const g = feed.groups();
+  el.innerHTML = `<div style="margin:6px 0 2px"><b>Этапы анализа каждого актива:</b> ${STEPS.map((s) => esc(s)).join('; ')}.</div>` +
+    g.map((x) => `<div style="margin:4px 0"><b>${esc(x.title)}</b>: ${x.done} из ${x.total}${x.done ? ' — ' + esc((feedFull ? x.items : x.items.slice(-12)).join(', ')) : ''}</div>`).join('');
+}
+
 async function startAll() {
-  cancelled = false; manualOpen = true;
+  cancelled = false; manualOpen = true; feed = null; feedFull = false;
   const notes = [], t0 = Date.now();
-  shell(`<h2 style="margin:0 0 8px">Общий анализ: идёт просмотр на трёх горизонтах</h2><div id="ogProg" class="hint">Собираю список активов…</div><div style="height:8px;background:var(--field,#ddd);border-radius:6px;margin:8px 0"><div id="ogBar" style="height:8px;width:0;background:var(--info,#4A6B88);border-radius:6px"></div></div><button class="btn sm ghost" id="ogStop">Остановить</button>`);
+  shell(`<h2 style="margin:0 0 8px">Общий анализ: идёт просмотр на трёх горизонтах</h2><div id="ogProg" class="hint">Собираю список активов…</div><div style="height:8px;background:var(--field,#ddd);border-radius:6px;margin:8px 0"><div id="ogBar" style="height:8px;width:0;background:var(--info,#4A6B88);border-radius:6px"></div></div><div id="ogFeed" class="hint" style="max-height:240px;overflow:auto"></div><button class="btn sm ghost" id="ogFeedBtn">Показать весь список</button> <button class="btn sm ghost" id="ogStop">Остановить</button>`);
   $('ogStop').onclick = () => { cancelled = true; $('ogProg').textContent = 'Останавливаю…'; };
+  $('ogFeedBtn').onclick = () => { feedFull = !feedFull; $('ogFeedBtn').textContent = feedFull ? 'Свернуть список' : 'Показать весь список'; drawFeed(); };
   okx.state.sheet = false; okx.state.binance = false; if (moex.usedSnapshot) moex.usedSnapshot.sheet = false;
   let assets = [];
   try { assets = await universe((m) => notes.push(m)); } catch (e) { notes.push(e.message); }
   if (!assets.length) { shell(`<h2>Нет данных</h2><p>Не удалось собрать список активов.</p><p class="hint">${notes.map(esc).join('<br>')}</p><button class="btn sm" id="ogBack">Повторить</button> <button class="btn sm ghost" id="ogX">Закрыть</button>`); $('ogBack').onclick = startAll; $('ogX').onclick = close; return; }
+  feed = makeFeed(assets); drawFeed();
   const load = makeLoader(), by = {}, quality = await loadQuality();
   for (let i = 0; i < HZ_KEYS.length && !cancelled; i++) {
     const hz = HZ_KEYS[i];
+    feed.reset();
     const res = await scanHorizon(assets, hz, {
       load, quality, isCancelled: () => cancelled,
       onProgress: (s) => {
@@ -136,6 +154,7 @@ async function startAll() {
         const el = (Date.now() - t0) / 1000, part = (i + s.done / s.total) / HZ_KEYS.length, eta = part > 0.02 ? Math.round((el / part) * (1 - part)) : 0;
         p.textContent = `Горизонт ${i + 1} из 3, ${HZ[hz].label.toLowerCase()}: просмотрено ${s.done} из ${s.total}, допущено ${s.passed}, не допущено ${s.rejected || 0}, без данных ${s.noData}. Сейчас: ${s.current}. Осталось примерно ${eta} с.`;
         bar.style.width = Math.round(part * 100) + '%';
+        if (feed) { feed.note(s.current); const t = Date.now(); if (t - feedAt > 200) { feedAt = t; drawFeed(); } }
       },
     });
     if (!$('ogOv')) return;
@@ -143,7 +162,7 @@ async function startAll() {
   }
   if (!$('ogOv')) return;
   const first = HZ_KEYS.find((k) => by[k] && by[k].results.length) || HZ_KEYS.find((k) => by[k]) || 'mid';
-  state = { by, notes, hz: first, filter: 'all', dir: 'all', at: Object.fromEntries(HZ_KEYS.filter((k) => by[k]).map((k) => [k, Date.now()])) };
+  state = { by, notes, hz: first, filter: 'all', dir: 'all', at: Object.fromEntries(HZ_KEYS.filter((k) => by[k]).map((k) => [k, Date.now()])), counts: classCounts(assets), style: readStyle(localStorage) };
   if (!state.by[first]) { shell(`<h2>Просмотр остановлен</h2><p class="hint">Результатов пока нет.</p><button class="btn sm" id="ogBack">Запустить снова</button> <button class="btn sm ghost" id="ogX">Закрыть</button>`); $('ogBack').onclick = startAll; $('ogX').onclick = close; return; }
   showResults();
   window.dispatchEvent(new CustomEvent('ig-og-results', { detail: { by } }));
@@ -160,6 +179,7 @@ function showResults() {
   const tabs = HZ_KEYS.map((k) => `<button data-hz="${k}" class="${k === hz ? 'on' : ''}">${esc(HZ[k].label)}: ${state.by[k] ? state.by[k].results.length : '—'}</button>`).join('');
   const w = loadWatch(localStorage), ovr = loadOverrides(localStorage), sp = horizonSpec('crypto', hz);
   const stale = state.stale ? STALE : '';
+  const countsText = state.counts ? ' Активов в списке: ' + CLASS_ORDER.filter((c) => state.counts[c]).map((c) => CLASS_TITLE[c] + ' ' + state.counts[c]).join(', ') + '. Стиль отбора: ' + STYLES[state.style || 'conservative'].label.toLowerCase() + '.' : '';
   const classes = `<div id="ogC" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0"><span class="hint" style="margin:0">Анализировать:</span>${Object.entries(CLASSES).filter(([c]) => c !== 'bond').map(([c, n]) => `<label style="display:inline-flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" data-c="${c}"${isEnabled(ovr, c) ? ' checked' : ''}> ${esc(n)}</label>`).join('')}</div>${RULES_HTML}`;
   const watch = `<div id="ogW" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:6px 0"><span class="hint" style="margin:0">Следить каждые 30 минут:</span>${HZ_KEYS.map((k) => `<label style="display:inline-flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" data-w="${k}"${w[k] ? ' checked' : ''}> ${esc(HZ[k].label)} <span class="hint" data-cd="${k}" style="margin:0"></span></label>`).join('')}</div><p class="hint" style="margin:0 0 6px">Отмеченные горизонты пересматриваются сами раз в 30 минут, пока страница открыта. При новом совпадении звучит сигнал (если включён звук 🔔), а на кнопке «Общий анализ» показано число актуальных сделок. Нажатие на кнопку открывает уже найденное и ничего не пересматривает: новый просмотр запускает только «Просканировать заново».</p>`;
   const cnt = {};
@@ -168,7 +188,7 @@ function showResults() {
   const rejHtml = rej.length ? `<details style="margin:8px 0"><summary><b>Не допущены к входу: ${rej.length}</b> <span class="hint">${top ? 'чаще всего мешает: ' + top : ''}</span></summary><div class="scroll"><table id="ogR"><tr><th>Актив</th><th>Рынок</th><th>Напр.</th><th>Сила ядра</th><th>Что мешает</th></tr>${rej.slice(0, 80).map((r) => `<tr><td><b>${esc(r.name)}</b></td><td>${MARKET[r.market] || esc(r.market)}</td><td>${r.dir === 'long' ? 'Long' : 'Short'}</td><td>${Number.isFinite(r.strength) ? r.strength : '—'}</td><td>${esc(r.text || whyOf(r.reason))}</td></tr>`).join('')}</table></div>${rej.length > 80 ? '<p class="hint">Показаны первые 80.</p>' : ''}</details>` : '';
   shell(`<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">Общий анализ: ${esc(HZ[hz].label.toLowerCase())}, допущено ${rows.length}</h2><div><button class="mini" id="ogAgain">Просканировать заново</button> <button class="mini" id="ogX">Закрыть</button></div></div>
   <div class="seg" id="ogH" style="margin:8px 0">${tabs}</div>${stale}${classes}${watch}
-  <p class="hint">${esc(HZ[hz].note)}. Стоп и цель ${sp.stopK} и ${sp.tpK} ATR, минимальная прибыль к риску после комиссий ${sp.minRR}, оценка для допуска не ниже 75. Результаты на ${state.at && state.at[hz] ? clock(state.at[hz]) : '—'}. Просмотрено ${stats.done} из ${stats.total}${stats.cancelled ? ' (остановлено)' : ''}, допущено ${stats.passed ?? results.length}, не допущено ${(cur.rejected || []).length}, без данных ${stats.noData}.${notes.length ? ' Не загрузилось: ' + notes.map(esc).join('; ') + '.' : ''}</p>
+  <p class="hint">${esc(HZ[hz].note)}. Стоп и цель ${sp.stopK} и ${sp.tpK} ATR, минимальная прибыль к риску после комиссий ${sp.minRR}, оценка для допуска не ниже 75. Результаты на ${state.at && state.at[hz] ? clock(state.at[hz]) : '—'}. Просмотрено ${stats.done} из ${stats.total}${stats.cancelled ? ' (остановлено)' : ''}, допущено ${stats.passed ?? results.length}, не допущено ${(cur.rejected || []).length}, без данных ${stats.noData}.${countsText}${notes.length ? ' Не загрузилось: ' + notes.map(esc).join('; ') + '.' : ''}</p>
   ${gate && gate.length ? `<p class="hint"><b>Свежесть данных.</b> ${gate.map(esc).join(' ')}</p>` : ''}
   <div class="seg" id="ogF">${markets.map((m) => `<button data-m="${m}" class="${m === state.filter ? 'on' : ''}">${m === 'all' ? 'Все рынки' : MARKET[m]}</button>`).join('')}</div>
   <div class="seg" id="ogDir" style="margin-top:6px">${[['all', 'Long и Short'], ['long', 'Только Long'], ['short', 'Только Short']].map(([d, t]) => `<button data-d="${d}" class="${d === state.dir ? 'on' : ''}">${t}</button>`).join('')}</div>

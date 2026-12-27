@@ -176,10 +176,13 @@ export async function candles(id, tf, kind = 'shares/boards/TQBR', opt = {}) {
 
 export const benchmark = (tf = '1d') => candles('IMOEX', tf, 'index');
 
+const CETS = 'currency/markets/selt/boards/CETS';
 const FX = {
   USD: [['USDRUBF', 'futures/markets/forts'], ['USDRUB_TOM', 'currency/markets/selt/boards/CETS']],
   EUR: [['EURRUBF', 'futures/markets/forts'], ['EURRUB_TOM', 'currency/markets/selt/boards/CETS']],
   CNY: [['CNYRUBF', 'futures/markets/forts'], ['CNYRUB_TOM', 'currency/markets/selt/boards/CETS']],
+  // Другие пары к рублю из раздела «Валюта» БКС: только валютный рынок Мосбиржи (фьючерсов нет). Если инструмента нет на бирже, пара покажется как «без данных».
+  ...Object.fromEntries(['AED', 'KZT', 'KGS', 'AMD', 'BYN', 'TRY'].map((c) => [c, [[c + 'RUB_TOM', CETS]]])),
 };
 
 const CBR = 'https://www.cbr-xml-daily.ru';
@@ -282,7 +285,7 @@ export async function fx(code, tf = '1d') {
   if (res) { usedSnapshot.on = true; saveLast(code, res); return res; }
   const cm = `ЦБ: ${cbrErr ? cbrErr.message : 'нет ответа'}. Google Таблица: ${shErr ? shErr.message : 'нет ответа'}`;
   if (first.late) {
-    const w = await Promise.race([settle, sleep(8000).then(() => ({ e: new Error('не ответила за 8 с дополнительно') }))]);
+    const w = await Promise.race([settle, sleep(8000).then(() => ({ e: new Error('не ответила за 8 с дополнительно') })) ]);
     if (w.r) return w.r;
   }
   const last = loadLast(code);
