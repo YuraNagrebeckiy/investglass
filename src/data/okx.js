@@ -1,6 +1,7 @@
 import { getJson } from './net.js';
 import { sheetData } from './cloudfx.js';
 import { setSpecs } from '../engine/specs.js';
+import { TOP_SIZES } from '../engine/cryptosearch.js';
 import { altTop, altCandles } from './cryptoalt.js';
 
 // Основной адрес и запасной: с мая 2026 у OKX есть отдельный домен openapi.okx.com
@@ -55,9 +56,9 @@ async function binCandles(id, tf, limit) {
   return rows.map(brow);
 }
 
-// Размер списка крипты выбирается в «Общем анализе» (50, 100 или 300, cryptotop.js): значение хранится на устройстве
-// и применяется, когда вызов просит стандартные 100. Другие значения n остаются как были.
-export const CRYPTO_TOPS = [50, 100, 300];
+// Размер списка крипты выбирается в «Общем анализе» (50, 100, 300 или 600, cryptotop.js): значение хранится на устройстве
+// и применяется, когда вызов просит стандартные 100. Другие значения n остаются как были. Размеры берутся из общего ядра (engine/cryptosearch.js).
+export const CRYPTO_TOPS = TOP_SIZES;
 export function cryptoTop() { try { const v = +localStorage.getItem('ig_crypto_top'); return CRYPTO_TOPS.includes(v) ? v : 100; } catch { return 100; } }
 export async function topUsdt(n0 = 100, opt = {}) {
   const n = n0 === 100 ? cryptoTop() : n0;
