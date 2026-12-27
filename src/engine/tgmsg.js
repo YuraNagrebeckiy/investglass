@@ -1,5 +1,5 @@
 // Сообщения в Telegram об автоторговле: чистые функции без сети и браузера. Токен бота и номер чата вводит пользователь; сообщение уходит напрямую в Telegram Bot API.
-export const TG_DEFAULTS = { on: false, token: '', chat: '', entries: true, exits: true, service: false, cloud: true };
+export const TG_DEFAULTS = { on: false, token: '', chat: '', entries: true, exits: true, service: false, cloud: false };
 
 // Вид уведомления по заголовку всплывающего окна автоторговли (autopanel.js): вход, выход или служебное.
 export function kindOf(title) {

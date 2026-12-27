@@ -4,12 +4,14 @@
 // Роль устройства (engine/devrole.js, ключ dev_role только на устройстве): основное устройство (торгует, шлёт в Telegram) никогда не перезагружает страницу из-за данных облака; устройство «только просмотр» данные получает, но ничего не отправляет в облако и в Telegram.
 import { mergeKey } from './engine/syncmerge.js';
 import { LOCAL_KEYS, isPrimary, mayPush } from './engine/devrole.js';
+import { SECRET_KEYS } from './engine/secrets.js';
+import { resetPlan, makeBackup, backupName, performReset, declineReset } from './engine/resetguard.js';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const RES = new Set(['ig_user', 'ig_users', 'ig_sound', 'ig_bsize', 'ig_theme']);
 // Служебные ключи устройства (список совпадений, флаг работы автоторговли, её пульс и снимок настроек, журнал перезапусков страницы): они меняются постоянно и важны только этому устройству.
 // В облако они не отправляются и из облака не принимаются: иначе каждое их изменение запускало бы синхронизацию и перезагрузку страницы на другом устройстве.
-const LOCAL = new Set(LOCAL_KEYS);
+const LOCAL = new Set([...LOCAL_KEYS, ...SECRET_KEYS]);
 const DEL = '__deleted__', LABEL = { ig_cabinet: 'Кабинет', ig_cabinetbak: 'Копия кабинета', ig_journal: 'Журнал' };
 const profile = localStorage.getItem('ig_user') || '';
 const PFX = profile ? 'u:' + profile + ':' : '';
@@ -40,13 +42,32 @@ function raw() {
 }
 function rawKeys() { const out = []; for (let i = 0; i < localStorage.length; i++) out.push(localStorage.key(i)); return out; }
 
-// Метка сброса в config/sheets.json (поле epoch): при смене метки устройство один раз стирает свои аккаунты и данные приложения.
-function resetAll(epoch) {
-  const st = raw();
-  rawKeys().filter((k) => /^(ig_|u:|auth_|cloud)/.test(k) && k !== 'cloud_epoch').forEach((k) => st.rm(k));
-  st.set('cloud_epoch', epoch); st.done();
-  sessionStorage.removeItem('auth_session'); sessionStorage.removeItem('cloud_tok');
-  location.reload();
+// Метка сброса в config/sheets.json (поле epoch): при смене метки данные устройства удаляются только после скачивания резервной копии и явного подтверждения (engine/resetguard.js).
+const rawStore = () => { const st = raw(), keys = rawKeys(); return { keys: () => keys, get: st.get, set: st.set, rm: st.rm, done: st.done }; };
+function guardPlan(epoch) { const st = rawStore(), p = resetPlan(st, epoch); st.done(); return p; }
+function askReset(epoch, count) {
+  if (document.getElementById('rsGate')) return;
+  const st = rawStore(), ok = { downloaded: false, confirmed: false };
+  const g = document.createElement('div'); g.id = 'rsGate';
+  g.style.cssText = 'position:fixed;inset:0;z-index:400;display:flex;align-items:center;justify-content:center;padding:14px;background:rgba(0,0,0,.6);overflow:auto';
+  g.innerHTML = `<div class="panel" style="max-width:460px;background:var(--bg1,#fff);color:inherit;padding:16px;border-radius:14px"><h2>Требуется сброс данных</h2><p>Изменилась метка сброса. На этом устройстве найдено записей: <b>${count}</b> (аккаунты, журнал, подборки, настройки). Сейчас ничего не удалено.</p><p class="warn">Файл резервной копии содержит данные открытым текстом, в том числе токены и ключи. Храните его в надёжном месте.</p><div class="row"><button class="btn sm" id="rsDl">Скачать резервную копию</button></div><label class="chk"><input type="checkbox" id="rsOk" disabled> Я сохранил файл и согласен удалить данные этого устройства</label><div class="row"><button class="btn sm ghost" id="rsDel" disabled>Удалить данные</button><button class="btn sm" id="rsKeep">Оставить данные, ничего не удалять</button></div><p class="hint" id="rsMsg"></p></div>`;
+  document.body.appendChild(g);
+  const q = (id) => g.querySelector('#' + id), upd = () => { ok.confirmed = q('rsOk').checked; q('rsDel').disabled = !(ok.downloaded && ok.confirmed); };
+  q('rsDl').onclick = () => {
+    try {
+      const b = makeBackup(st), url = URL.createObjectURL(new Blob([JSON.stringify(b, null, 1)], { type: 'application/json' })), a = document.createElement('a');
+      a.href = url; a.download = backupName(); document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      ok.downloaded = true; q('rsOk').disabled = false; q('rsMsg').textContent = 'Файл скачан (записей: ' + b.count + '). Проверьте, что он сохранился.';
+    } catch (e) { q('rsMsg').textContent = 'Не удалось создать копию: ' + e.message + '. Данные не удалены.'; }
+  };
+  q('rsOk').onchange = upd;
+  q('rsDel').onclick = () => {
+    const r = performReset(st, epoch, ok);
+    if (!r.done) { q('rsMsg').textContent = 'Нужны скачанная копия и подтверждение.'; return; }
+    st.done(); sessionStorage.removeItem('auth_session'); sessionStorage.removeItem('cloud_tok'); location.reload();
+  };
+  q('rsKeep').onclick = () => { declineReset(st, epoch); st.done(); location.reload(); };
 }
 
 async function deriveToken(name, pw) {
@@ -281,7 +302,7 @@ function hookGate() {
 (async () => {
   try { cfg = await fetch('config/sheets.json', { cache: 'no-store' }).then((r) => r.json()); } catch { cfg = null; }
   if (!cfg || !cfg.url) cfg = null;
-  if (cfg && cfg.epoch) { const st = raw(), cur = st.get('cloud_epoch'); st.done(); if (cur !== cfg.epoch) { resetAll(cfg.epoch); return; } }
+  if (cfg && cfg.epoch) { const plan = guardPlan(cfg.epoch); if (plan.action === 'ask') { askReset(cfg.epoch, plan.count); return; } }
   new MutationObserver(() => { mount(); if (cfg) hookGate(); }).observe(document.body, { childList: true, subtree: true });
   mount(); if (cfg) hookGate();
   if (active()) { sync(); setInterval(ping, 25000); }

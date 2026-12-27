@@ -4,7 +4,7 @@
 // Номер сделки считается по счёту брокера (у каждого брокера свой счёт и свои номера с начала запуска). Внизу карточки «Состояние депозитов» по счетам автоторговли.
 // Если позицию или свечи получить не удалось, уходит прежний текст с пометкой о причине. Сообщения уходят напрямую с этой страницы в Telegram Bot API, значит работают, пока страница открыта (как и сама автоторговля на статическом сайте).
 // Если Telegram недоступен (сеть, блокировка, ошибка сервера), текст сообщения сохраняется в очередь и отправляется при первой возможности в течение 6 часов, с пометкой о задержке; неверный токен или чат в очередь не попадают.
-// Токен бота по умолчанию хранится в аккаунте (ключ ig_tg), по желанию только на этом устройстве (tg_cfg).
+// Токен бота хранится только на этом устройстве (tg_cfg) и в облако не уходит.
 import { TG_DEFAULTS, kindOf, wanted, format, fresh, parseChat, validToken, validChat, explain } from './engine/tgmsg.js';
 import { dealMessage, keyParts } from './engine/tgdeal.js';
 import { dealCard, dealNo } from './engine/tgcard.js';
@@ -15,17 +15,13 @@ import { store as cab } from './ledgerstore.js';
 import { frozenOf } from './engine/cabinetlink.js';
 import { CURRENCY } from './engine/autocfg.js';
 import { svgToPng } from './chartimg.js';
+import { migrateSecrets } from './engine/secrets.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));
 const rd = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
-const cfg = () => ({ ...TG_DEFAULTS, ...(rd('ig_tg') || rd('tg_cfg') || {}) });
-function save(c) {
-  const s = JSON.stringify(c);
-  try {
-    if (c.cloud) { localStorage.setItem('ig_tg', s); localStorage.removeItem('tg_cfg'); } else { localStorage.setItem('tg_cfg', s); localStorage.removeItem('ig_tg'); }
-  } catch { /* нет места */ }
-}
+const cfg = () => ({ ...TG_DEFAULTS, ...(rd('tg_cfg') || rd('ig_tg') || {}), cloud: false });
+function save(c) { try { localStorage.setItem('tg_cfg', JSON.stringify({ ...c, cloud: false })); localStorage.removeItem('ig_tg'); } catch { /* нет места */ } }
 const setLast = (ok, text) => { try { localStorage.setItem('tg_last', JSON.stringify({ at: Date.now(), ok, text })); } catch { /* нет места */ } };
 let busy = false;
 
@@ -164,12 +160,12 @@ function draw() {
   if (!box) return;
   const c = cfg(), last = rd('tg_last'), qn = qread().length;
   box.innerHTML = `<details><summary><b>Telegram</b> <span class="hint">уведомления о сделках автоторговли: ${c.on && validToken(c.token) && validChat(c.chat) ? 'включены' : 'выключены'}</span></summary>
-  <p class="hint">Бот присылает карточку, когда автоторговля открывает или закрывает виртуальную сделку: биржа или брокер и номер сделки на счёте, название (#тикер, направление, горизонт), план со стопом и целью в деньгах и в процентах от своих денег, залог, объёмы, комиссии, фандинг, итог, состояние депозитов и два графика (старший таймфрейм с историей и основной с RSI и MACD). Работает, пока страница открыта. Если Telegram недоступен, сообщение ждёт в очереди до 6 часов и уходит при появлении связи. 1) В Telegram откройте @BotFather, создайте бота и скопируйте токен. 2) Напишите своему боту любое сообщение. 3) Вставьте токен и нажмите «Найти мой чат». ${c.cloud ? 'Токен хранится в вашем аккаунте и подтягивается на других устройствах (в Google Таблице, как и остальные данные аккаунта).' : 'Токен хранится только на этом устройстве.'}</p>
+  <p class="hint">Бот присылает карточку, когда автоторговля открывает или закрывает виртуальную сделку: биржа или брокер и номер сделки на счёте, название (#тикер, направление, горизонт), план со стопом и целью в деньгах и в процентах от своих денег, залог, объёмы, комиссии, фандинг, итог, состояние депозитов и два графика (старший таймфрейм с историей и основной с RSI и MACD). Работает, пока страница открыта. Если Telegram недоступен, сообщение ждёт в очереди до 6 часов и уходит при появлении связи. 1) В Telegram откройте @BotFather, создайте бота и скопируйте токен. 2) Напишите своему боту любое сообщение. 3) Вставьте токен и нажмите «Найти мой чат». Токен хранится только на этом устройстве.</p>
   <div class="row"><input type="password" id="tgTok" placeholder="Токен бота (123456:AA…)" autocomplete="off" value="${esc(c.token)}"><input type="text" id="tgChat" placeholder="Номер чата" inputmode="numeric" value="${esc(c.chat)}" style="max-width:150px"><button class="mini" id="tgFind"${busy ? ' disabled' : ''}>Найти мой чат</button></div>
-  <div class="row"><label><input type="checkbox" id="tgOn"${c.on ? ' checked' : ''}> Присылать в Telegram</label><label><input type="checkbox" id="tgEn"${c.entries ? ' checked' : ''}> Входы</label><label><input type="checkbox" id="tgEx"${c.exits ? ' checked' : ''}> Выходы</label><label><input type="checkbox" id="tgSv"${c.service ? ' checked' : ''}> Служебные (нет денег, выключение)</label><label><input type="checkbox" id="tgCl"${c.cloud ? ' checked' : ''}> Хранить в аккаунте</label></div>
+  <div class="row"><label><input type="checkbox" id="tgOn"${c.on ? ' checked' : ''}> Присылать в Telegram</label><label><input type="checkbox" id="tgEn"${c.entries ? ' checked' : ''}> Входы</label><label><input type="checkbox" id="tgEx"${c.exits ? ' checked' : ''}> Выходы</label><label><input type="checkbox" id="tgSv"${c.service ? ' checked' : ''}> Служебные (нет денег, выключение)</label></div>
   <div class="row"><button class="btn sm" id="tgSave">Сохранить</button><button class="btn sm ghost" id="tgTest"${busy ? ' disabled' : ''}>Отправить проверку</button></div>
   ${busy ? '<p class="hint">Связь с Telegram…</p>' : last ? `<p class="hint" style="color:var(${last.ok ? '--ok' : '--bad'})">Последняя отправка ${new Date(last.at).toLocaleTimeString('ru-RU', { timeStyle: 'short' })}: ${esc(last.text)}</p>` : ''}${qn ? `<p class="hint">В очереди на повторную отправку: ${qn}.</p>` : ''}</details>`;
-  const read = () => ({ ...cfg(), token: $('tgTok').value.trim(), chat: $('tgChat').value.trim(), on: $('tgOn').checked, entries: $('tgEn').checked, exits: $('tgEx').checked, service: $('tgSv').checked, cloud: $('tgCl').checked });
+  const read = () => ({ ...cfg(), token: $('tgTok').value.trim(), chat: $('tgChat').value.trim(), on: $('tgOn').checked, entries: $('tgEn').checked, exits: $('tgEx').checked, service: $('tgSv').checked, cloud: false });
   $('tgSave').onclick = () => {
     const n = read();
     if (n.on && !validToken(n.token)) { setLast(false, 'токен выглядит неверно: он состоит из цифр, двоеточия и букв'); draw(); return; }
@@ -202,6 +198,7 @@ function mount() {
   ap.insertAdjacentElement('afterend', b);
   draw();
 }
+if (typeof localStorage !== 'undefined') migrateSecrets(localStorage);
 if (typeof document !== 'undefined') {
   if (!watchToasts()) { const w = new MutationObserver(() => { if (watchToasts()) w.disconnect(); }); w.observe(document.body, { childList: true }); }
   new MutationObserver(mount).observe(document.body, { childList: true, subtree: true });
