@@ -1,6 +1,7 @@
 // Выбор стиля отбора и эшелонов акций в окне «Общего анализа» (строка под «Анализировать»). Значения хранятся на устройстве (ig_scan_style, ig_stock_lv) и применяются при следующем просмотре (overview.js universe).
 // После смены окно помечает список устаревшим и предлагает «Просканировать заново».
 import { STYLES, readStyle, saveStyle, readLevels, saveLevels, LEVELS_ALL } from './engine/scanplan.js';
+import './scanfunnelui.js';
 
 const $ = (id) => document.getElementById(id);
 const stale = () => window.dispatchEvent(new CustomEvent('ig-profiles', { detail: { cls: 'scan' } }));
