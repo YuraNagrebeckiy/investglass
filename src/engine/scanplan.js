@@ -3,7 +3,7 @@
 export const STYLES = {
   conservative: { label: 'Консервативный', note: 'как раньше: только ликвидное', vol: { crypto: 2e6, stock: 5e6, fund: 2e6 } },
   balanced: { label: 'Сбалансированный', note: 'шире список, умеренная ликвидность', vol: { crypto: 1e6, stock: 2.5e6, fund: 1e6 } },
-  aggressive: { label: 'Агрессивный', note: 'максимум активов, оборот от малого', vol: { crypto: 5e5, stock: 0, fund: 5e5 } },
+  aggressive: { label: 'Агрессивный', note: 'максимум активов, оборот от малого', vol: { crypto: 1e5, stock: 0, fund: 5e5 } },
 };
 export const DEFAULT_STYLE = 'conservative';
 export const STYLE_KEY = 'ig_scan_style', LEVELS_KEY = 'ig_stock_lv';
@@ -11,8 +11,11 @@ export const LEVELS_ALL = [1, 2, 3], DEFAULT_LEVELS = [1, 2];
 
 export const normStyle = (s) => (Object.prototype.hasOwnProperty.call(STYLES, s) ? s : DEFAULT_STYLE);
 export const volMin = (style, cls) => STYLES[normStyle(style)].vol[cls] || 0;
-// Крипта: оборот обязателен. Акции и фонды: если оборот не пришёл с биржи, актив остаётся (как и раньше).
-export const passCrypto = (x, min) => x.vol >= min;
+// Мусорная крипта: цена не положительная или монета упала за сутки на 60% и больше (обвал, делистинг, дефолт проекта).
+export const JUNK_DROP24 = -60;
+export const isJunkCrypto = (x) => !x || (x.price !== undefined && !(x.price > 0)) || (Number.isFinite(x.chg24) && x.chg24 <= JUNK_DROP24);
+// Крипта: оборот обязателен и мусорные монеты отсеиваются. Акции и фонды: если оборот не пришёл с биржи, актив остаётся (как и раньше).
+export const passCrypto = (x, min) => !isJunkCrypto(x) && x.vol >= min;
 export const passLiquid = (x, min) => !(x.vol > 0) || x.vol >= min;
 
 export function normLevels(v) {

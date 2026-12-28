@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { STYLES, normStyle, volMin, passCrypto, passLiquid, normLevels, readStyle, readLevels, saveStyle, saveLevels, FX_BCS, classCounts, makeFeed, labelOf } from '../src/engine/scanplan.js';
+import { STYLES, normStyle, volMin, passCrypto, isJunkCrypto, passLiquid, normLevels, readStyle, readLevels, saveStyle, saveLevels, FX_BCS, classCounts, makeFeed, labelOf } from '../src/engine/scanplan.js';
 
 const mem = () => { const m = {}; return { getItem: (k) => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); } }; };
 
 test('стили: пороги оборота и значение по умолчанию', () => {
   assert.equal(volMin('conservative', 'crypto'), 2e6);
   assert.equal(volMin('balanced', 'crypto'), 1e6);
-  assert.equal(volMin('aggressive', 'crypto'), 5e5);
+  assert.equal(volMin('aggressive', 'crypto'), 1e5);
   assert.equal(volMin('aggressive', 'stock'), 0);
   assert.equal(normStyle('что-то'), 'conservative');
   assert.equal(normStyle('constructor'), 'conservative');
@@ -21,6 +21,15 @@ test('фильтры оборота: крипта требует оборот, �
   assert.equal(passLiquid({ vol: 4e6 }, 5e6), false);
   assert.equal(passLiquid({ vol: 6e6 }, 5e6), true);
   assert.equal(passLiquid({ vol: 1 }, 0), true);
+});
+
+test('мусорная крипта: нулевая цена и обвал за сутки на 60% и больше отсеиваются', () => {
+  assert.equal(passCrypto({ id: 'A-USDT', price: 0.5, chg24: -75, vol: 9e6 }, 1e5), false);
+  assert.equal(passCrypto({ id: 'B-USDT', price: 0, chg24: 0, vol: 9e6 }, 1e5), false);
+  assert.equal(passCrypto({ id: 'C-USDT', price: 2, chg24: -12, vol: 2e5 }, 1e5), true);
+  assert.equal(passCrypto({ id: 'D-USDT', price: 2, chg24: NaN, vol: 2e5 }, 1e5), true);
+  assert.equal(passCrypto({ id: 'E-USDT', price: 2, chg24: 5, vol: 5e4 }, 1e5), false);
+  assert.equal(isJunkCrypto(null), true);
 });
 
 test('эшелоны: неверное значение даёт 1 и 2, порядок и повторы убираются', () => {
