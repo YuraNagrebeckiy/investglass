@@ -60,22 +60,30 @@ async function binCandles(id, tf, limit) {
 // и применяется, когда вызов просит стандартные 100. Другие значения n остаются как были. Размеры берутся из общего ядра (engine/cryptosearch.js).
 export const CRYPTO_TOPS = TOP_SIZES;
 export function cryptoTop() { try { const v = +localStorage.getItem('ig_crypto_top'); return CRYPTO_TOPS.includes(v) ? v : 100; } catch { return 100; } }
+// След последней загрузки списка (только наблюдение, на результат не влияет): откуда список, сколько пар пришло, сколько осталось после -USDT и стейблов,
+// сколько взято (list) и какие монеты остались за пределом топ-N (cutIds). У запасных источников raw и usdt неизвестны (null).
+export const lastTop = { at: 0, source: '', raw: null, usdt: null, n: 0, list: [], cutIds: [] };
+const trace = (source, raw, usdt, n, list, cut = []) => { lastTop.at = Date.now(); lastTop.source = source; lastTop.raw = raw; lastTop.usdt = usdt; lastTop.n = n; lastTop.list = list; lastTop.cutIds = cut.map((x) => x.id); };
 export async function topUsdt(n0 = 100, opt = {}) {
   const n = n0 === 100 ? cryptoTop() : n0;
   try {
     const rows = await get('/market/tickers?instType=SPOT');
     await loadSpecs().catch(() => false);
-    return rows.filter((x) => x.instId.endsWith('-USDT') && !STABLE.test(x.instId))
+    const all = rows.filter((x) => x.instId.endsWith('-USDT') && !STABLE.test(x.instId))
       .map((x) => ({ id: x.instId, name: x.instId.replace('-USDT', ''), price: +x.last, vol: +x.volCcy24h, chg24: (+x.last / +x.open24h - 1) * 100 }))
-      .sort((a, b) => b.vol - a.vol).slice(0, n);
+      .sort((a, b) => b.vol - a.vol);
+    const out = all.slice(0, n);
+    trace('OKX', rows.length, all.length, n, out, all.slice(n));
+    return out;
   } catch (e) {
     if (opt.live) throw e;
     try {
       const r = await Promise.any([binTop(n).then((x) => ({ x, src: 'Binance' })), altTop(n)]);
       if (r.src === 'Binance') state.binance = true; else state.alt = r.src;
+      trace(r.src, null, null, n, r.x);
       return r.x;
     } catch { /* дальше копия */ }
-    try { const d = await sheetData('crypto'); state.sheet = true; state.updated = d.updated; return d.list.slice(0, n); } catch (e2) { throw new Error(e.message + '. Binance, Bybit, KuCoin, MEXC, Gate и копия недоступны: ' + e2.message); }
+    try { const d = await sheetData('crypto'); state.sheet = true; state.updated = d.updated; const out = d.list.slice(0, n); trace('Копия', null, null, n, out); return out; } catch (e2) { throw new Error(e.message + '. Binance, Bybit, KuCoin, MEXC, Gate и копия недоступны: ' + e2.message); }
   }
 }
 
