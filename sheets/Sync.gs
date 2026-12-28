@@ -1,7 +1,8 @@
 // InvestGlass: синхронизация между устройствами с версиями ключей. Отдельный файл проекта Apps Script (рядом с Code.gs).
-// Подключение: в Code.gs в функции doPost замените вызов handle(q) на (SYNC_ACTIONS[q.a] ? handleSync_(q) : handle(q)).
+// Подключение: оба файла (Code.gs и Sync.gs) должны лежать в одном проекте Apps Script. doPost в Code.gs сам направляет сюда действия sync, ping, pw и drop.
 // Данные пользователя лежат на листе Data: name, key, part, value, rev. rev это номер изменения ключа, общий счётчик пользователя хранится в Users, колонка version.
-// Устройство передаёт, на какой версии ключа оно основано. Если на сервере версия ключа выше, запись не принимается и сервер возвращает свежее значение (конфликт).
+// Устройство передаёт, на какой версии ключа оно основано. Если на сервере версия ключа выше, запись не принимается, а сервер возвращает свежее значение (конфликт).
+// Секретные ключи (SECRET_KEYS в Code.gs) не принимаются и не отдаются. Запись листа Data идёт через writeData_ (Code.gs): с проверкой и копией Data_backup.
 var SYNC_ACTIONS = { sync: 1, ping: 1, pw: 1, drop: 1 };
 var DEL_MARK = '__deleted__';
 
@@ -25,17 +26,21 @@ function handleSync_(q) {
       U.getRange(row, 2).setValue(hex_(String(q.t2)));
       return { ok: true, ver: ver };
     }
-    var D = sheet_('Data', ['name', 'key', 'part', 'value', 'rev']), all = D.getDataRange().getValues(), rows = [], keysRev = {}, parts = {};
-    for (i = 1; i < all.length; i++) rows.push([String(all[i][0]), String(all[i][1]), String(all[i][2]), String(all[i][3]), String(all[i][4] || '')]);
+    var all = dataSheet_().getDataRange().getValues(), rows = [], keysRev = {}, parts = {};
+    for (i = 1; i < all.length; i++) {
+      if (isSecretKey_(all[i][1])) continue;
+      rows.push([String(all[i][0]), String(all[i][1]), String(all[i][2]), String(all[i][3]), String(all[i][4] || '')]);
+    }
     if (q.a === 'drop') {
       var rest = rows.filter(function (r) { return r[0] !== n; });
-      writeData_(D, rest);
+      writeData_(rest);
       U.deleteRow(row);
       return { ok: true };
     }
     rows.forEach(function (r) { if (r[0] === n) keysRev[r[1]] = Number(r[4]) || 0; });
     var d = q.d || {}, bk = q.bk || {}, since = Number(q.since) || 0, applied = {}, conflicts = {}, write = [];
     Object.keys(d).forEach(function (k) {
+      if (isSecretKey_(k)) return;
       var cur = keysRev[k] || 0;
       if (cur > (Number(bk[k]) || 0)) { conflicts[k] = true; return; }
       ver++; applied[k] = ver; write.push(k);
@@ -46,7 +51,7 @@ function handleSync_(q) {
         var s = d[k] === null ? DEL_MARK : String(d[k]), p = 0;
         do { rows.push([n, k, String(p), s.substr(p * MAX_PART, MAX_PART), String(applied[k])]); p++; } while (p * MAX_PART < s.length);
       });
-      writeData_(D, rows);
+      writeData_(rows);
       U.getRange(row, 4).setValue(String(ver));
     }
     var delta = {}, out = {};
@@ -67,13 +72,8 @@ function handleSync_(q) {
   } finally { lock.releaseLock(); }
 }
 
-function writeData_(D, rows) {
-  D.clearContents();
-  D.getRange(1, 1, 1, 5).setValues([['name', 'key', 'part', 'value', 'rev']]);
-  if (rows.length) { var r = D.getRange(2, 1, rows.length, 5); r.setNumberFormat('@'); r.setValues(rows); }
-}
-
 // Обнуление: запустите вручную один раз в редакторе. Очищает листы Users и Data (все аккаунты и их данные), остальные листы не трогает.
+// Перед этим копия последней версии Data остаётся на листе Data_backup, если он есть.
 function wipeAll() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   ['Users', 'Data'].forEach(function (nm) {

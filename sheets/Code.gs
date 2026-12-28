@@ -25,7 +25,7 @@ function doPost(e) {
   var out;
   try {
     var q = JSON.parse(e.postData.contents);
-    out = q.a === 'pubrefresh' ? refreshFx_(false) : q.a === 'dataput' ? dataPut_(q) : q.a === 'stocksput' ? dataPut_(Object.assign(q, { k: 'stocks' })) : handle(q);
+    out = q.a === 'pubrefresh' ? refreshFx_(false) : q.a === 'dataput' ? dataPut_(q) : q.a === 'stocksput' ? dataPut_(Object.assign(q, { k: 'stocks' })) : (typeof SYNC_ACTIONS !== 'undefined' && SYNC_ACTIONS[q.a]) ? handleSync_(q) : handle(q);
   } catch (err) { out = { ok: false, err: 'server: ' + err }; }
   return json_(out);
 }
@@ -338,6 +338,72 @@ function installDaily() {
   return dailyFx();
 }
 
+// ---------- Безопасное хранение данных пользователей ----------
+// Секреты (токен Telegram, ключ OpenRouter) живут только на устройстве: на сервер они не принимаются и отсюда не отдаются.
+// Лист Data меняется целиком только через writeData_: новые строки пишутся во временный лист, проверяются чтением, затем листы меняются местами.
+// Предыдущая версия остаётся на листе Data_backup. Если Data пропал на середине замены, dataSheet_() возвращает его из Data_backup.
+var SECRET_KEYS = ['ig_na_key', 'ig_tg'];
+var USER_DATA_HEAD = ['name', 'key', 'part', 'value', 'rev'];
+function isSecretKey_(k) { return SECRET_KEYS.indexOf(String(k)) >= 0; }
+
+function ensureSize_(sh, rows) {
+  var max = sh.getMaxRows();
+  if (max < rows) sh.insertRowsAfter(max, rows - max);
+}
+
+function dataSheet_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), s = ss.getSheetByName('Data');
+  if (s) return s;
+  var b = ss.getSheetByName('Data_backup');
+  if (b) { b.setName('Data'); return b; }
+  return sheet_('Data', USER_DATA_HEAD);
+}
+
+function writeData_(rows) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), n, i, j;
+  var clean = rows.filter(function (r) { return !isSecretKey_(r[1]); }).map(function (r) { return [String(r[0]), String(r[1]), String(r[2]), String(r[3]), String(r[4] === undefined ? '' : r[4])]; });
+  n = clean.length;
+  var stale = ss.getSheetByName('Data_tmp');
+  if (stale) ss.deleteSheet(stale);
+  var tmp = ss.insertSheet('Data_tmp');
+  try {
+    ensureSize_(tmp, n + 1);
+    tmp.getRange(1, 1, n + 1, 5).setNumberFormat('@');
+    tmp.getRange(1, 1, 1, 5).setValues([USER_DATA_HEAD]);
+    if (n) tmp.getRange(2, 1, n, 5).setValues(clean);
+    SpreadsheetApp.flush();
+    var back = tmp.getRange(1, 1, n + 1, 5).getValues();
+    if (back.length !== n + 1) throw new Error('data write verify: rows');
+    for (i = 0; i < n; i++) for (j = 0; j < 5; j++) if (String(back[i + 1][j]) !== clean[i][j]) throw new Error('data write verify: row ' + (i + 2));
+  } catch (e) { try { ss.deleteSheet(tmp); } catch (e2) { /* временный лист уже удалён */ } throw e; }
+  var cur = ss.getSheetByName('Data'), bak = ss.getSheetByName('Data_backup');
+  if (cur) { if (bak) ss.deleteSheet(bak); cur.setName('Data_backup'); }
+  tmp.setName('Data');
+  return n;
+}
+
+// Запустите вручную один раз после обновления скрипта: удаляет из Data и Data_backup секретные ключи, записанные прежними версиями.
+function purgeSecrets() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), out = { data: 0, backup: 0 }, vals, keep, b;
+  vals = dataSheet_().getDataRange().getValues();
+  keep = vals.slice(1).filter(function (r) { return !isSecretKey_(r[1]); });
+  out.data = vals.length - 1 - keep.length;
+  if (out.data) writeData_(keep);
+  b = ss.getSheetByName('Data_backup');
+  if (b) {
+    vals = b.getDataRange().getValues();
+    keep = vals.slice(1).filter(function (r) { return !isSecretKey_(r[1]); });
+    out.backup = vals.length - 1 - keep.length;
+    if (out.backup) {
+      b.clearContents();
+      ensureSize_(b, keep.length + 1);
+      b.getRange(1, 1, 1, 5).setValues([USER_DATA_HEAD]);
+      if (keep.length) b.getRange(2, 1, keep.length, 5).setValues(keep.map(function (r) { return [String(r[0]), String(r[1]), String(r[2]), String(r[3]), String(r[4] === undefined ? '' : r[4])]; }));
+    }
+  }
+  return JSON.stringify(out);
+}
+
 // ---------- Данные пользователей ----------
 function handle(q) {
   var n = String(q.n || '').trim().toLowerCase();
@@ -348,7 +414,7 @@ function handle(q) {
     var cache = CacheService.getScriptCache(), ck = 'fail:' + n, fails = Number(cache.get(ck)) || 0;
     if (fails >= 5) return { ok: false, err: 'locked' };
     var U = sheet_('Users', ['name', 'hash', 'created', 'version']);
-    var D = sheet_('Data', ['name', 'key', 'part', 'value']);
+    var D = dataSheet_();
     var users = U.getDataRange().getValues(), row = -1, i;
     for (i = 1; i < users.length; i++) if (String(users[i][0]) === n) { row = i + 1; break; }
     var th = hex_(String(q.t));
@@ -365,33 +431,11 @@ function handle(q) {
     var all = D.getDataRange().getValues();
     if (q.a === 'load') {
       var parts = {}, data = {};
-      for (i = 1; i < all.length; i++) if (String(all[i][0]) === n) { var k = String(all[i][1]); (parts[k] = parts[k] || []).push([Number(all[i][2]), String(all[i][3])]); }
+      for (i = 1; i < all.length; i++) if (String(all[i][0]) === n && !isSecretKey_(String(all[i][1]))) { var k = String(all[i][1]); (parts[k] = parts[k] || []).push([Number(all[i][2]), String(all[i][3])]); }
       Object.keys(parts).forEach(function (k) { data[k] = parts[k].sort(function (a, b) { return a[0] - b[0]; }).map(function (p) { return p[1]; }).join(''); });
       return { ok: true, ver: ver, data: data };
     }
-    if (q.a === 'save') {
-      var keep = [], d = q.d || {};
-      for (i = 1; i < all.length; i++) if (String(all[i][0]) !== n) keep.push([String(all[i][0]), String(all[i][1]), String(all[i][2]), String(all[i][3])]);
-      Object.keys(d).forEach(function (k) {
-        var v = String(d[k]), p = 0;
-        do { keep.push([n, k, String(p), v.substr(p * MAX_PART, MAX_PART)]); p++; } while (p * MAX_PART < v.length);
-      });
-      D.clearContents();
-      D.getRange(1, 1, 1, 4).setValues([['name', 'key', 'part', 'value']]);
-      if (keep.length) { var r = D.getRange(2, 1, keep.length, 4); r.setNumberFormat('@'); r.setValues(keep); }
-      ver = new Date().toISOString();
-      U.getRange(row, 4).setValue(ver);
-      return { ok: true, ver: ver };
-    }
-    if (q.a === 'del') {
-      var rest = [];
-      for (i = 1; i < all.length; i++) if (String(all[i][0]) !== n) rest.push([String(all[i][0]), String(all[i][1]), String(all[i][2]), String(all[i][3])]);
-      D.clearContents();
-      D.getRange(1, 1, 1, 4).setValues([['name', 'key', 'part', 'value']]);
-      if (rest.length) { var r2 = D.getRange(2, 1, rest.length, 4); r2.setNumberFormat('@'); r2.setValues(rest); }
-      U.deleteRow(row);
-      return { ok: true };
-    }
+    if (q.a === 'save' || q.a === 'del') return { ok: false, err: 'bad' };
     return { ok: false, err: 'bad' };
   } finally { lock.releaseLock(); }
 }
