@@ -1,2 +1,15 @@
 node_modules
 .DS_Store
+desktop.ini
+CONTEXT.md
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+local/
+logs/
+backups/
+investglass-backup-*.json
+*.pem
+*.key
