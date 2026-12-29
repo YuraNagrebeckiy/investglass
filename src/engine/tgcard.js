@@ -2,7 +2,9 @@
 // Номер сделки считается по счёту брокера с начала текущего запуска (архивные сделки прошлых запусков не считаются).
 // «Свои деньги» это залог (при плече) или вложенная сумма; объём это сумма с плечом. Проценты считаются от своих денег.
 // Суммы по стопу и цели в сообщении о входе расчётные: после комиссий, без фандинга. В сообщении о выходе все суммы фактические.
+// Метка платформы (PC или Web, platform.js) добавляется к названию биржи или брокера и к строкам депозитов, чтобы было видно, с какой копии приложения пришло сообщение.
 import { scoreLabel } from './score100.js';
+import { platformLabel } from '../platform.js';
 
 const HZ = { short: 'краткосрок', mid: 'среднесрок', long: 'долгосрок' };
 const REASON = { tp: 'по тейку', tp_gap: 'по тейку с гэпом', stop: 'по стопу', stop_gap: 'по стопу с гэпом', time: 'по времени', manual_close: 'принудительно вручную', liquidation: 'по ликвидации', liquidation_gap: 'по ликвидации с гэпом' };
@@ -34,18 +36,19 @@ export function plan(p) {
   return { d, q, e, stop, tp, vol, margin, feeIn, lev, tpVol: q * tp, tpFees: feeIn + q * tp * fr, stopNet: d * (xs - e) * q - feeIn - q * xs * fr, tpNet: d * (tp - e) * q - feeIn - q * tp * fr, fund8h: vol * (+p.fundingRate8h || 0), fundRate: +p.fundingRate8h || 0 };
 }
 
-export function depositsText(list) {
-  const L = (list || []).filter((x) => x && fin(x.budget) && fin(x.realized)).map((x) => `Брокер - ${x.name} — ${money(x.budget, Number.isInteger(x.budget) ? 0 : 2)} ${x.cur} ${x.realized < 0 ? '−' : '+'} ${money(Math.abs(x.realized))} ${x.cur} = ${money(x.budget + x.realized)} ${x.cur}`);
+export function depositsText(list, platform = platformLabel()) {
+  const L = (list || []).filter((x) => x && fin(x.budget) && fin(x.realized)).map((x) => `Брокер - ${x.name} — ${money(x.budget, Number.isInteger(x.budget) ? 0 : 2)} ${x.cur} ${x.realized < 0 ? '−' : '+'} ${money(Math.abs(x.realized))} ${x.cur} = ${money(x.budget + x.realized)} ${x.cur}${platform ? ' ' + platform : ''}`);
   return L.length ? ['💰 Состояние депозитов', ...L].join('\n') : '';
 }
 
-// kind: entry | exit. o: { broker, no, deposits: [{ name, cur, budget, realized }], tfs (подпись графиков), why (причина, если графика нет) }.
+// kind: entry | exit. o: { broker, no, deposits: [{ name, cur, budget, realized }], tfs (подпись графиков), why (причина, если графика нет), platform (PC или Web, по умолчанию из platform.js) }.
 // Возвращает { caption (до 1000 знаков, влезает в подпись к графику), deposits (отдельный текст), full (всё вместе) }.
 export function dealCard(kind, p, o = {}) {
   const { market, id, hz } = keyParts(p), crypto = market === 'crypto', cur = crypto ? 'USDT' : 'RUB', dir = p.dir === 'short' ? 'SHORT' : 'LONG', q = plan(p), lev = q.lev;
+  const plat = o.platform !== undefined ? o.platform : platformLabel();
   const own = `Свои деньги${lev > 1 ? ' (залог)' : ''} ${money(q.margin)} ${cur}`, vol = `Объём входа${lev > 1 ? ` (с плечом ×${lev})` : ''} ${money(q.vol)} ${cur}`, onWhat = lev > 1 ? 'на залог' : 'на вложенные';
   const sc = p.analysis && p.analysis.ctx && fin(p.analysis.ctx.score) ? p.analysis.ctx.score : null;
-  const broker = `${crypto ? 'Биржа' : 'Брокер'} - ${o.broker || '—'}`, no = o.no || '—', name = `${crypto ? p.symbol || id : p.name || id} (#${tag(id)}) · ${dir} · ${HZ[hz] || hz || '—'}`;
+  const broker = `${crypto ? 'Биржа' : 'Брокер'} - ${o.broker || '—'}${plat ? '-' + plat : ''}`, no = o.no || '—', name = `${crypto ? p.symbol || id : p.name || id} (#${tag(id)}) · ${dir} · ${HZ[hz] || hz || '—'}`;
   const gr = o.tfs ? `Графики: ${o.tfs}.` : o.why ? `⚠ График не отправлен: ${o.why}` : '';
   const virt = 'Виртуальная сделка, деньги не настоящие.', L = [];
   if (kind === 'entry') {
@@ -63,6 +66,6 @@ export function dealCard(kind, p, o = {}) {
     if (lev > 1 || fund) L.push(`Фандинг ${money(fund)} ${cur}`);
     L.push('Движение цены:', `${signed(move)}% ; ${signed(gross)} ${cur} (до расходов).`, `${signed((net / q.margin) * 100)}% ${onWhat} ${money(q.margin)} ${cur} (после комиссий и фандинга, до налогов).`, `${net >= 0 ? 'Чистая прибыль' : 'Чистый убыток'}: ${signed(net)} ${cur}.`, virt);
   }
-  const caption = L.filter(Boolean).join('\n').slice(0, 1000), deposits = depositsText(o.deposits);
+  const caption = L.filter(Boolean).join('\n').slice(0, 1000), deposits = depositsText(o.deposits, plat);
   return { caption, deposits, full: (L.filter(Boolean).join('\n') + (deposits ? '\n\n' + deposits : '')).slice(0, 4000) };
 }
