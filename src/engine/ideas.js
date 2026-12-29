@@ -1,12 +1,15 @@
 // Отбор лучших идей для Telegram: чистые функции без сети и браузера. Идея берётся из результата «Общего анализа» (corescan.js) без отдельного пересчёта.
 // Показываются не вероятность, а оценка 0–100 по правилам входа (score100.js) и история этого же актива на таких сигналах (backtest.js, малая выборка). Результаты прежнего сканера без score100 считаются по старой формуле.
 // Идея с нереальным планом (цель ниже нуля, ATR десятки процентов за свечу, стоп не с той стороны) не отбирается: plansane.js.
+// Повтор одной и той же идеи: после паузы она уходит снова только если цена входа сместилась не меньше чем на 0,5 ATR (shouldSend, planMoved); метка платформы PC или Web добавляется в заголовок карточки (platform.js).
 import { NAMES as SC_NAMES, MAX as SC_MAX } from './score100.js';
 import { planProblem } from './plansane.js';
+import { platformLabel } from '../platform.js';
 
 export const IDEA_DEFAULTS = { on: false, topOnly: false, minScore: 75, max: 3, cooldownH: 6, hz: { short: false, mid: true, long: true } };
 export const TOP_MULT = 1.5;
 export const TOP_SCORE = 90;
+export const MOVE_ATR = 0.5;
 export const HZ_NAME = { short: 'краткосрок', mid: 'среднесрок', long: 'долгосрок' };
 export const MARKET_NAME = { crypto: 'Крипта', stock: 'Акция', fund: 'Фонд', metal: 'Металл', fx: 'Валюта' };
 const fin = Number.isFinite, clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -65,11 +68,18 @@ export function pick(items, cfg = IDEA_DEFAULTS) {
   }
   return out.sort((a, b) => b.rating - a.rating).slice(0, cfg.max > 0 ? cfg.max : 3);
 }
-// Повторная отправка: новая идея, повышение до топа или прошла пауза.
+// Сдвинулся ли вход с прошлой отправки: цена входа ушла не меньше чем на 0,5 ATR. Старые записи без цены входа считаются сдвинувшимися (прежнее поведение).
+export function planMoved(prev, idea) {
+  const e = +prev.entry, a = +(prev.atr > 0 ? prev.atr : idea.r.atr), p = +idea.r.price;
+  if (!fin(e) || !(a > 0) || !fin(p)) return true;
+  return Math.abs(p - e) >= MOVE_ATR * a;
+}
+// Повторная отправка: новая идея, повышение до топа, либо прошла пауза и вход заметно сдвинулся. Та же идея с тем же планом повторно не уходит.
 export function shouldSend(prev, idea, now, cooldownH) {
   if (!prev || prev.stale) return true;
   if (prev.tier === 'good' && idea.tier === 'top') return true;
-  return now - prev.at >= cooldownH * 3600e3;
+  if (now - prev.at < cooldownH * 3600e3) return false;
+  return planMoved(prev, idea);
 }
 // Отправленные идеи горизонта, которых нет в свежем просмотре: их карточки помечаются устаревшими.
 export function staleKeys(sent, alive, hz, now, maxAgeH = 48) {
@@ -88,9 +98,9 @@ export function calc(r, amounts = amountsFor(r.market)) {
 const sgn = (x) => (x > 0 ? '+' : x < 0 ? '−' : '') + nf(Math.abs(x), 2);
 
 export function card(idea, extra = {}) {
-  const { r, hz, hist, tier: t, score: sc, parts, rating } = idea, side = r.dir === 'long' ? 'Long' : 'Short', cur = currencyOf(r.market);
+  const { r, hz, hist, tier: t, score: sc, parts, rating } = idea, side = r.dir === 'long' ? 'Long' : 'Short', cur = currencyOf(r.market), plat = platformLabel();
   const when = new Date(extra.now || Date.now()).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-  const head = `${t === 'top' ? '🏆 ТОП' : '🟢 Идея'}${extra.place ? ' #' + extra.place : ''} · ${r.name} (#${tagOf(r.id)}) · ${side} · ${MARKET_NAME[r.market] || r.market} · ${HZ_NAME[hz]}`;
+  const head = `${t === 'top' ? '🏆 ТОП' : '🟢 Идея'}${extra.place ? ' #' + extra.place : ''} · ${r.name} (#${tagOf(r.id)}) · ${side} · ${MARKET_NAME[r.market] || r.market} · ${HZ_NAME[hz]}${plat ? ' · ' + plat : ''}`;
   const histLine = hist && hist.n ? `История этого актива на таких сигналах: ${hist.wins} из ${hist.n} прибыльных (${nf(hist.winRate * 100, 0)} %), средний результат ${sgn(hist.avgR)}R${hist.small ? ', выборка малая' : ''}.` : 'История этого актива: сигналов для оценки недостаточно.';
   const caption = [head, `Оценка качества ${sc}/100${t === 'top' ? ` × ${TOP_MULT} = рейтинг ${nf(rating, 1)}` : ''} (это не вероятность)`, `Вход ${px(r.price)} · Стоп ${px(r.stop)} · Тейк ${px(r.tp)} · R:R ${nf(r.rr, 2)}`, histLine, 'Виртуальный расчёт, не рекомендация.'].join('\n').slice(0, 1000);
   const rows = Object.entries(r.detail || {}).map(([tf, l]) => `${tf}: EMA ${LIGHT[l.ema] || '—'}, MACD ${LIGHT[l.macd] || '—'}, RSI ${nf(l.rsiValue, 0)} (${LIGHT[l.rsi] || '—'})`);

@@ -1,4 +1,5 @@
 // Сообщения в Telegram об автоторговле: чистые функции без сети и браузера. Токен бота и номер чата вводит пользователь; сообщение уходит напрямую в Telegram Bot API.
+import { platformLabel } from '../platform.js';
 export const TG_DEFAULTS = { on: false, token: '', chat: '', entries: true, exits: true, service: false, cloud: false };
 
 // Вид уведомления по заголовку всплывающего окна автоторговли (autopanel.js): вход, выход или служебное.
@@ -15,10 +16,11 @@ export function wanted(kind, c) {
   if (!kind || !c || !c.on || !validToken(c.token) || !validChat(c.chat)) return false;
   return (kind === 'entry' && !!c.entries) || (kind === 'exit' && !!c.exits) || (kind === 'service' && !!c.service);
 }
+// Запасной текст, когда карточку сделки собрать не удалось: к заголовку добавляется метка платформы (PC или Web), если она задана.
 export function format(kind, title, text, at = Date.now()) {
-  const body = String(text || ''), icon = kind === 'entry' ? '🟢' : kind === 'exit' ? (/тейк/.test(body) ? '✅' : /стоп/.test(body) ? '🛑' : '🔔') : 'ℹ️';
+  const body = String(text || ''), icon = kind === 'entry' ? '🟢' : kind === 'exit' ? (/тейк/.test(body) ? '✅' : /стоп/.test(body) ? '🛑' : '🔔') : 'ℹ️', plat = platformLabel();
   const when = new Date(at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-  return `${icon} ${String(title || '').trim()}\n${body}\n${kind === 'entry' || kind === 'exit' ? 'Виртуальная сделка, деньги не настоящие.\n' : ''}${when}`;
+  return `${icon} ${String(title || '').trim()}${plat ? ' · ' + plat : ''}\n${body}\n${kind === 'entry' || kind === 'exit' ? 'Виртуальная сделка, деньги не настоящие.\n' : ''}${when}`;
 }
 // Одинаковое сообщение не уходит дважды за ttl мс. sent: Map, меняется на месте.
 export function fresh(sent, key, now = Date.now(), ttl = 60e3) {

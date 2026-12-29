@@ -1,12 +1,15 @@
 // Сообщения Telegram для трёх уровней отбора: короткая подпись к графику с главным (вход, стоп, цель, сумма, комиссия, прибыль и убыток, срок) и второй текст с индикаторами и новостями.
 // Чистые функции без сети. Цена показывается только с временем котировки; вероятность не называется; отсутствие новостей не считается подтверждением.
 // Оценка 0–100 и причины отказа берутся из tierscale.js (res.score100, res.refuse); для результатов без шкалы остаётся прежняя строка с техническим баллом.
+// Метка платформы PC или Web (platform.js) добавляется в первую строку каждого сообщения, если она задана.
 import { TIER_STATUS, NO_PROB, classify } from './tiers.js';
 import { px, nf, HZ_NAME, MARKET_NAME } from './ideas.js';
 import { feeFor, midAmount, position, timeRange } from './tgcalc.js';
 import { NAMES as SCORE_NAMES, MAX as SCORE_MAX } from './score100.js';
+import { platformLabel } from '../platform.js';
 
 const MSK = 'Europe/Moscow', CAP = 1000, LIMIT = 3900;
+const plat = () => { const p = platformLabel(); return p ? ' · ' + p : ''; };
 export const fmtT = (ms) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toLocaleString('ru-RU', { timeZone: MSK, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(',', '') + ' МСК' : '—');
 const ICON = { confirm: '✅', neutral: '➖', against: '⛔', na: '❔' };
 const HEAD = { WATCH: '👁 WATCH · НАБЛЮДЕНИЕ', POTENTIAL: '🟡 POTENTIAL · СИЛЬНАЯ ВОЗМОЖНОСТЬ', TOP: '🏆 TOP SIGNAL' };
@@ -82,7 +85,7 @@ const penaltyText = (res) => (res.scorePenalties || []).map((p) => `${p.text} ${
 function captionOf(n, res, meta, now) {
   const name = meta.name || res.id, ex = meta.exchange || (res.market === 'crypto' ? 'OKX' : 'Мосбиржа');
   const hasScore = res.score100 != null;
-  const L = [`${HEAD[n.tier]}${n.kind !== 'enter' ? ` · ${TRANSITION[n.kind]}${n.from && n.kind !== 'update' ? `: ${TIERS_RU[n.from]} → ${TIERS_RU[n.tier]}` : ''}` : ''}`,
+  const L = [`${HEAD[n.tier]}${n.kind !== 'enter' ? ` · ${TRANSITION[n.kind]}${n.from && n.kind !== 'update' ? `: ${TIERS_RU[n.from]} → ${TIERS_RU[n.tier]}` : ''}` : ''}${plat()}`,
     `${titled(name, res.id)} · ${dirName(res.dir)} · ${HZ_NAME[res.hz] || res.hz}`, `${ex} · ${quoteLine(res, now)}`, '', ...calcLines(res, meta.calc), '',
     hasScore ? `Оценка ${res.score100} из 100 (${res.scoreLabel}) · индикаторы: ${cnt(res)}. Это внутренний балл, а не вероятность. ${NO_PROB}.` : `Индикаторы: ${cnt(res)} · балл ${res.techScore}/100 по ${res.coverage} % данных. ${NO_PROB}.`];
   if (hasScore && res.scorePenalties && res.scorePenalties.length) L.push(`Минусы: ${penaltyText(res)}`);
@@ -93,7 +96,7 @@ function captionOf(n, res, meta, now) {
 }
 function detailsOf(n, res, meta, now) {
   const hasScore = res.score100 != null;
-  const L = [`${titled(meta.name || res.id, res.id)} · ${MARKET_NAME[res.market] || res.market} · ${dirName(res.dir)} · ${HZ_NAME[res.hz] || res.hz}`, `Сформировано ${fmtT(n.at)}${n.reason ? ` · ${n.reason}` : ''}`, `Таймфреймы: ${tfLine(meta)}`, '', 'Индикаторы:',
+  const L = [`${titled(meta.name || res.id, res.id)} · ${MARKET_NAME[res.market] || res.market} · ${dirName(res.dir)} · ${HZ_NAME[res.hz] || res.hz}${plat()}`, `Сформировано ${fmtT(n.at)}${n.reason ? ` · ${n.reason}` : ''}`, `Таймфреймы: ${tfLine(meta)}`, '', 'Индикаторы:',
     ...res.table.map((r) => `${ICON[r.state]} ${r.name}${hasScore ? '' : ` (${r.weight} %)`} — ${r.reason}`), ''];
   if (hasScore && res.scoreParts) L.push(`Оценка ${res.score100} из 100 (${res.scoreLabel}): ${scoreParts(res)}${penaltyText(res) ? '; минусы: ' + penaltyText(res) : ''}.`, '');
   if (n.tier === 'WATCH') L.push(`Причина попадания: ${res.why}`);
@@ -107,14 +110,14 @@ function detailsOf(n, res, meta, now) {
 // n: уведомление tierstate; возвращает { caption, details? }. Для отмены и исключения только короткий текст.
 export function format(n, res, meta = {}) {
   const now = Number.isFinite(meta.now) ? meta.now : Date.now(), kid = (n.key || '').split(':')[1] || '', name = titled(meta.name || kid, kid);
-  if (n.kind === 'cancel') return { caption: `❌ СИГНАЛ ОТМЕНЁН · ${name} · ${TIERS_RU[n.from] || ''}${meta.prevDir ? ' ' + dirName(meta.prevDir) : ''}\nПричина: ${n.reason}\nУсловия входа по прежнему направлению потеряны. ${fmtT(n.at)}` };
-  if (n.kind === 'dropped') return { caption: `⚪ АКТИВ ИСКЛЮЧЁН ИЗ НАБЛЮДЕНИЯ · ${name} (${TIERS_RU[n.from]} → ОТКЛОНЁН)\nПричина: ${n.reason || 'условия отбора больше не выполняются'}\nУсловия входа потеряны. ${fmtT(n.at)}` };
-  if (!res || !HEAD[n.tier]) return { caption: `${name}: ${TRANSITION[n.kind] || n.kind} → ${TIERS_RU[n.tier] || n.tier}` };
+  if (n.kind === 'cancel') return { caption: `❌ СИГНАЛ ОТМЕНЁН · ${name} · ${TIERS_RU[n.from] || ''}${meta.prevDir ? ' ' + dirName(meta.prevDir) : ''}${plat()}\nПричина: ${n.reason}\nУсловия входа по прежнему направлению потеряны. ${fmtT(n.at)}` };
+  if (n.kind === 'dropped') return { caption: `⚪ АКТИВ ИСКЛЮЧЁН ИЗ НАБЛЮДЕНИЯ · ${name} (${TIERS_RU[n.from]} → ОТКЛОНЁН)${plat()}\nПричина: ${n.reason || 'условия отбора больше не выполняются'}\nУсловия входа потеряны. ${fmtT(n.at)}` };
+  if (!res || !HEAD[n.tier]) return { caption: `${name}: ${TRANSITION[n.kind] || n.kind} → ${TIERS_RU[n.tier] || n.tier}${plat()}` };
   return { caption: captionOf(n, res, meta, now), details: detailsOf(n, res, meta, now) };
 }
 
 export function notBought(name, dir, code, text, at, id = '') {
-  return `⚠ TOP SIGNAL НЕ КУПЛЕН · ${id ? titled(name, id) : name} ${dirName(dir)}\nПричина: ${reasonText(code, text)}\nТорговый исполнитель применил свои ограничения; сигнал остаётся в списке. ${fmtT(at)}`;
+  return `⚠ TOP SIGNAL НЕ КУПЛЕН · ${id ? titled(name, id) : name} ${dirName(dir)}${plat()}\nПричина: ${reasonText(code, text)}\nТорговый исполнитель применил свои ограничения; сигнал остаётся в списке. ${fmtT(at)}`;
 }
 
 // Тестовые примеры: вымышленные данные, настоящие функции отбора и форматирования. Графика у примеров нет: график рисуется только по реальным свечам.

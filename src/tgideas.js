@@ -1,6 +1,7 @@
 // Лучшие идеи в Telegram: графики, оценка качества, история актива, новости, торговый план и расчёт на суммы. Использует результаты «Общего анализа» (кэш overview.js), отдельного расчёта нет.
 // Графики те же, что рисует приложение (engine/ideachart.js и engine/svgchart.js): график идеи со входом, стопом, тейком, уровнями, структурой, EMA ядра и сценарием, затем свечи с RSI и MACD. Они переводятся в PNG (chartimg.js).
 // Работает, пока страница открыта (видимая или фоновая вкладка). Токен и чат берутся из блока «Telegram» (tgnotify.js). Настройки идей хранятся в аккаунте (ключ ig_tgi), список отправленных только на устройстве (tgi_sent).
+// Повторы: идея не отправляется, если по ней уже открыта позиция автоторговли, а уже отправленная идея повторно уходит только после паузы и только если вход сдвинулся не меньше чем на 0,5 ATR (engine/ideas.js).
 import { cachedFor } from './overview.js';
 import { HZS } from './engine/watch.js';
 import { backtest } from './engine/backtest.js';
@@ -12,6 +13,7 @@ import { ideaChart } from './engine/ideachart.js';
 import { candleChart } from './engine/svgchart.js';
 import { levelsFrom } from './engine/sr.js';
 import { svgToPng } from './chartimg.js';
+import { createStore, idbBackend } from './store/simstore.js';
 
 const $ = (id) => document.getElementById(id);
 const rd = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
@@ -22,6 +24,16 @@ const ready = () => { const t = tg(); return validToken(t.token) && validChat(t.
 const say = (ok, text) => wr('tgi_last', { at: Date.now(), ok, text });
 const done = {};
 let busy = false;
+
+// Есть ли по идее открытая позиция автоторговли (счёт того же класса, ключ рынок:тикер:направление). Если хранилище недоступно, идея не блокируется.
+const stores = {};
+const store = (cls) => (stores[cls] ||= createStore(idbBackend('investglass-sim-' + cls)));
+async function isOpen(r) {
+  try {
+    const list = await store(r.market === 'crypto' ? 'crypto' : 'moex').listPositions(), key = `${r.market}:${r.id}:${r.dir}`;
+    return list.some((p) => p.status !== 'closed' && p.assetKey === key);
+  } catch { return false; }
+}
 
 async function call(method, body) {
   const t = tg(), ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 25000);
@@ -99,8 +111,9 @@ async function process(hz, c, force) {
   let n = 0;
   for (const idea of ideas) {
     if (!force && !shouldSend(sent[idea.key], idea, now, o.cooldownH)) continue;
+    if (!force && await isOpen(idea.r)) continue;
     const id = await send(idea, ideas.indexOf(idea) + 1, extra[idea.key].lines, now);
-    sent[idea.key] = { at: now, tier: idea.tier, hz, msgId: id, stale: false }; n++;
+    sent[idea.key] = { at: now, tier: idea.tier, hz, msgId: id, stale: false, entry: idea.r.price, atr: idea.r.atr }; n++;
     if (force) break;
   }
   const alive = new Set(c.results.map((r) => keyOf(r, hz)));
@@ -126,7 +139,7 @@ async function run(force) {
       const r = await process(hz, c, force); n += r.n; found += r.found;
       if (force && n) break;
     }
-    if (force || n) say(true, any ? (n ? `отправлено идей: ${n}` : found ? 'новых идей нет (пауза повтора)' : 'качественных сигналов нет') : 'нет результатов «Общего анализа»: запустите просмотр');
+    if (force || n) say(true, any ? (n ? `отправлено идей: ${n}` : found ? 'новых идей нет (пауза повтора или идея уже отправлена)' : 'качественных сигналов нет') : 'нет результатов «Общего анализа»: запустите просмотр');
   } catch (e) { say(false, e.message); } finally { busy = false; draw(); }
 }
 
@@ -135,7 +148,7 @@ function draw() {
   if (!box) return;
   const o = cfg(), last = rd('tgi_last');
   box.innerHTML = `<details><summary><b>Лучшие идеи в Telegram</b> <span class="hint">${o.on ? 'включены' : 'выключены'}</span></summary>
-  <p class="hint">Раз в проход просмотра в чат уходят до ${o.max} лучших идей: два графика приложения (график идеи со входом, стопом, тейком, уровнями, структурой и EMA, затем свечи с RSI и MACD), оценка качества 0–100 (это не вероятность), история этого актива на таких сигналах, новости, план и расчёт на суммы. «Топ» проходит жёсткие критерии и считается с коэффициентом ×1,5. Если сигнал пропал, карточка помечается устаревшей. Работает, пока страница открыта (даже в фоновой вкладке); токен и чат берутся из блока «Telegram».</p>
+  <p class="hint">Раз в проход просмотра в чат уходят до ${o.max} лучших идей: два графика приложения (график идеи со входом, стопом, тейком, уровнями, структурой и EMA, затем свечи с RSI и MACD), оценка качества 0–100 (это не вероятность), история этого актива на таких сигналах, новости, план и расчёт на суммы. «Топ» проходит жёсткие критерии и считается с коэффициентом ×1,5. Если сигнал пропал, карточка помечается устаревшей. Одна и та же идея повторно не уходит: после паузы она отправляется снова, только если вход сдвинулся не меньше чем на 0,5 ATR; идея по уже открытой позиции автоторговли не отправляется. Работает, пока страница открыта (даже в фоновой вкладке); токен и чат берутся из блока «Telegram».</p>
   ${ready() ? '' : '<p class="hint" style="color:var(--bad)">Сначала заполните токен и чат в блоке «Telegram».</p>'}
   <div class="row"><label><input type="checkbox" id="tgiOn"${o.on ? ' checked' : ''}> Присылать идеи</label><label><input type="checkbox" id="tgiTop"${o.topOnly ? ' checked' : ''}> Только топ</label>${HZS.map((k) => `<label><input type="checkbox" data-h="${k}"${o.hz[k] ? ' checked' : ''}> ${HZ_NAME[k]}</label>`).join('')}</div>
   <div class="row"><label>Мин. оценка <input type="number" id="tgiMin" min="0" max="100" value="${o.minScore}" style="width:70px"></label><label>Идей за проход <input type="number" id="tgiMax" min="1" max="10" value="${o.max}" style="width:60px"></label><label>Пауза повтора, ч <input type="number" id="tgiCd" min="1" max="72" value="${o.cooldownH}" style="width:60px"></label></div>
