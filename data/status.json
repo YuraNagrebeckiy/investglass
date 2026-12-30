@@ -1,13 +1,13 @@
 {
- "updated": "2026-12-29T23:40:23.090Z",
+ "updated": "2026-12-30T06:30:36.021Z",
  "log": [
   "ok okx",
   "ok cbr-key-rate",
   "ok moex-bonds",
   "ok moex-enrich",
-  "ok moex-fx",
+  "FAIL moex-fx: no fx series",
   "ok cbr-fx",
-  "ok moex-stocks"
+  "FAIL moex-stocks: fetch failed"
  ],
  "stats": {
   "boards": [
@@ -19,24 +19,23 @@
    "TQRD",
    "TQUD"
   ],
-  "board_TQCB": 2676,
+  "board_TQCB": 2675,
   "board_TQOB": 61,
   "board_TQOD": 6,
   "board_TQOE": 0,
   "board_TQOY": 1,
-  "board_TQRD": 88,
+  "board_TQRD": 69,
   "board_TQUD": 0,
-  "bonds": 2832,
+  "bonds": 2812,
   "enriched": {
    "targets": 1200,
    "description": 1196,
-   "amortization": 1196
+   "amortization": 1192
   },
-  "fx": [
+  "fxCbr": [
    "USD",
    "EUR",
    "CNY"
-  ],
-  "stocks": 41
+  ]
  }
 }
