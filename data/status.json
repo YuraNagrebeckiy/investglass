@@ -1,13 +1,13 @@
 {
- "updated": "2026-12-30T06:30:36.021Z",
+ "updated": "2026-12-30T19:44:42.941Z",
  "log": [
   "ok okx",
   "ok cbr-key-rate",
   "ok moex-bonds",
   "ok moex-enrich",
-  "FAIL moex-fx: no fx series",
+  "ok moex-fx",
   "ok cbr-fx",
-  "FAIL moex-stocks: fetch failed"
+  "ok moex-stocks"
  ],
  "stats": {
   "boards": [
@@ -30,12 +30,13 @@
   "enriched": {
    "targets": 1200,
    "description": 1196,
-   "amortization": 1192
+   "amortization": 1194
   },
-  "fxCbr": [
+  "fx": [
    "USD",
    "EUR",
    "CNY"
-  ]
+  ],
+  "stocks": 40
  }
 }
