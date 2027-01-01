@@ -1,5 +1,6 @@
 // Кнопка «Скачать список облигаций для наблюдения» в карточке брокера (кабинет). Файл cabinet.json читает наблюдение за облигациями на ПК (узнать о дефолте заранее).
 // Подключается через реестр модулей кабинета (cabplug.js), как bonds2.js. В файл попадают только выпуски и количество.
+// Здесь же подключаются новости по облигациям (bondnews.js): отдельным импортом, чтобы сбой одного модуля не ломал другой.
 import { register } from './cabplug.js';
 import { bondExport, bondCount, exportText, EXPORT_NAME } from './engine/bondexport.js';
 
@@ -27,3 +28,6 @@ register({
     });
   },
 });
+
+import('./bondnews.js').catch((e) => console.warn('bondnews.js', e));
+if (typeof document !== 'undefined') setTimeout(() => { try { window.dispatchEvent(new Event('ig-ledger')); } catch { /* карточка обновится при следующем открытии */ } }, 500);
