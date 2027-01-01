@@ -1,27 +1,27 @@
 {
- "updated": "2026-12-31T23:43:36.291Z",
+ "updated": "2027-01-01T08:44:28.807Z",
  "sources": {
   "crypto": {
    "status": "green",
-   "ageHours": 0,
+   "ageHours": 0.1,
    "count": 25,
    "problems": [],
    "restored": false
   },
   "stocks": {
-   "status": "green",
-   "ageHours": 24,
+   "status": "yellow",
+   "ageHours": 33,
    "count": 39,
    "problems": [],
    "restored": false
   },
   "funds": {
    "status": "green",
-   "ageHours": 0,
+   "ageHours": 9,
    "count": 39,
    "problems": [],
    "restored": false
   }
  },
- "overall": "green"
+ "overall": "yellow"
 }
