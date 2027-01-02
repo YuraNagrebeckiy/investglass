@@ -1,0 +1,32 @@
+name: news-score
+on:
+  schedule:
+    - cron: "40 */3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: news-score
+  cancel-in-progress: false
+jobs:
+  score:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Score news headlines
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: node scripts/score_news.mjs
+      - name: Publish
+        run: |
+          git config user.name "investglass-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/news-cache.json
+          if ! git diff --cached --quiet; then
+            git commit -m "data: news scores"
+            git pull --rebase origin main
+            git push
+          fi
